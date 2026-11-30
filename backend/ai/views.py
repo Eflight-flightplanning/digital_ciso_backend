@@ -688,7 +688,14 @@ class AIAdvisorQueryView(TenantScopedAPIView):
                     s for s in compliance_scores
                     if s.get("provider") == "oracle_saas" and (s.get("passed", 0) + s.get("failed", 0)) > 0
                 ]
-                scope = _oracle_saas_scope(tenant_id, clean_question)
+                scope = _oracle_saas_scope(tenant_id, clean_question, history)
+                # Account names reach the model only as labels (GHOST-001 ...); earlier answers in the history
+                # are relabelled the same way, and the answer is turned back into names below.
+                aliases = scope.pop("_aliases", None) or {}
+                if aliases:
+                    history = _alias_history(history, aliases)
+            else:
+                aliases = {}
 
             # Retrieve relevant findings from DB — compact summaries only
             relevant_findings = _retrieve_relevant_findings(
@@ -707,7 +714,10 @@ class AIAdvisorQueryView(TenantScopedAPIView):
             )
 
             from django.http import JsonResponse
-            return JsonResponse(result.to_dict(), status=200)
+            out = result.to_dict()
+            if aliases and isinstance(out.get("answer"), str):
+                out["answer"] = _ALIAS_RE.sub(lambda m: aliases.get(m.group(0), m.group(0)), out["answer"])
+            return JsonResponse(out, status=200)
 
         except Exception as e:
             logger.error("AI Advisor query error: %s", e, exc_info=True)
@@ -738,10 +748,90 @@ def _visible_provider_types(request, tenant_id: str | None) -> set[str] | None:
         return set()  # fail closed
 
 
-def _oracle_saas_scope(tenant_id: str | None, question: str) -> dict[str, Any]:
+_ALIAS_RE = re.compile(r"\b(?:GHOST|DORMANT|ACTIVE)-\d{3,4}\b")
+_LIST_RE = re.compile(r"\b(list|names?|who|which (?:users?|accounts?|employees?)|show|them|those|these|each|all of)\b")
+_LIST_LIMIT = {"ghost": 200, "dormant": 60, "active": 60}
+
+
+def _identity_kinds_asked(question: str, history: list[dict[str, str]] | None) -> list[str]:
+    """Which account lists (ghost / dormant / active) the question asks for, looking at the last turns for follow-ups
+    like "can you list them"."""
+    def kinds_in(text: str) -> list[str]:
+        t = text.lower()
+        out = []
+        if "ghost" in t:
+            out.append("ghost")
+        if "dormant" in t or "inactive" in t:
+            out.append("dormant")
+        if re.search(r"\bactive (?:users?|accounts?)\b", t):
+            out.append("active")
+        return out
+
+    if not _LIST_RE.search(question.lower()):
+        return []
+    kinds = kinds_in(question)
+    for msg in reversed((history or [])[-4:]):
+        if kinds:
+            break
+        kinds = kinds_in(str(msg.get("content", "")))
+    return kinds
+
+
+def _identity_aliases(run) -> tuple[dict[str, str], dict[str, list], dict[int, str]]:
+    """Stable labels for the accounts of a run: {label: username}, the rows per kind in display order, {row id: label}."""
+    rows: dict[str, list] = {}
+    for kind in ("ghost", "dormant", "active"):
+        qs = list(run.identities.filter(kind=kind))
+        if kind == "ghost":
+            qs.sort(key=lambda i: i.username.lower())
+        else:
+            qs.sort(key=lambda i: (not (i.details or {}).get("privileged"), -int((i.details or {}).get("days_inactive") or 0), i.username.lower()))
+        rows[kind] = qs
+    width = {"ghost": 3, "dormant": 4, "active": 3}
+    labels = {i.pk: f"{k.upper()}-{n + 1:0{width[k]}d}" for k, qs in rows.items() for n, i in enumerate(qs)}
+    aliases = {labels[i.pk]: i.username for qs in rows.values() for i in qs}
+    return aliases, rows, labels
+
+
+def _alias_history(history: list[dict[str, str]], aliases: dict[str, str]) -> list[dict[str, str]]:
+    """Replace account names in earlier turns with their labels, so names never go back to the model."""
+    names = sorted(((u, a) for a, u in aliases.items() if u), key=lambda x: -len(x[0]))
+    out = []
+    for msg in history or []:
+        text = str(msg.get("content", ""))
+        for name, alias in names:
+            if name in text:
+                text = text.replace(name, alias)
+        out.append({**msg, "content": text})
+    return out
+
+
+def _identity_list_section(kind: str, rows: list, labels: dict[int, str]) -> str:
+    limit = _LIST_LIMIT[kind]
+    title = {"ghost": "Potential ghost employees (CIS 5.3.7)", "dormant": "Dormant accounts (CIS 1.14)",
+             "active": "Active accounts (CIS 1.14)"}[kind]
+    lines = [f"## {title}: {len(rows)} accounts"
+             + (f", first {limit} shown" if len(rows) > limit else ""),
+             "Accounts are shown as labels (for example GHOST-001); use the labels exactly as written, the platform "
+             "turns them into account names for the reader. Never invent labels."]
+    for i in rows[:limit]:
+        d = i.details or {}
+        if kind == "ghost":
+            parts = [f"hire: {', '.join(d.get('hire_roles') or []) or '-'}",
+                     f"{len(d.get('payroll_roles') or [])} payroll roles", f"{len(d.get('timecard_roles') or [])} time-card roles"]
+        else:
+            parts = [f"{d.get('days_inactive', '?')} days since sign-in", "privileged" if d.get("privileged") else "not privileged"]
+        lines.append(f"- {labels[i.pk]} | " + " | ".join(parts))
+    if len(rows) > limit:
+        lines.append(f"The other {len(rows) - limit} are on the Identity risks page.")
+    return "\n".join(lines)
+
+
+def _oracle_saas_scope(tenant_id: str | None, question: str, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """Context for the Spectra panel of the Oracle SaaS dashboard: the latest CIS assessment.
 
-    Usernames and e-mail addresses in check reasons are masked before they reach the model.
+    Usernames and e-mail addresses in check reasons are masked before they reach the model. Account lists are sent
+    as labels only (scope["_aliases"] maps them back to names for the answer).
     """
     scope: dict[str, Any] = {"scope": "oracle_saas", "label": "Oracle Fusion SaaS", "sections": [], "matched": False}
     if not tenant_id:
@@ -785,6 +875,10 @@ def _oracle_saas_scope(tenant_id: str | None, question: str) -> dict[str, Any]:
         if superusers is not None:
             idl.append(f"{superusers} IT superuser role holders")
         head.append("Identities: " + ", ".join(idl) + ".")
+        head.append(
+            "The full account lists are on this dashboard's Identity risks page (tabs: Dormant accounts, Active users, "
+            "Potential ghost employees), where each account can get a Jira ticket or a remediation."
+        )
 
         # Connection state (configured or not; never the values), so the model does not
         # guess that MANUAL controls mean missing credentials.
@@ -856,6 +950,13 @@ def _oracle_saas_scope(tenant_id: str | None, question: str) -> dict[str, Any]:
         failing = [r for r in results if r.status == "FAIL" and r not in matched]
         if failing:
             sections.append("## Other failing CIS controls\n" + "\n".join(line(r) for r in failing[:30]))
+        aliases, id_rows, labels = _identity_aliases(run)
+        scope["_aliases"] = aliases
+        asked = _identity_kinds_asked(question, history)
+        if asked:
+            for kind in asked:
+                sections.append(_identity_list_section(kind, id_rows[kind], labels))
+            scope["matched"] = True
         scope["sections"] = sections
         scope["fallback"] = (
             f"**CIS Oracle SaaS assessment (run #{run.pk}):** {c['PASS']} PASS, {c['FAIL']} FAIL, {c['MANUAL']} MANUAL; score {score}%."
