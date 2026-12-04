@@ -153,6 +153,13 @@ def get_timeout_seconds() -> float:
     return max(1.0, float(_get_setting("LLM_PROXY_TIMEOUT_SECONDS", ("LLM_PROXY_TIMEOUT_SECONDS",), DEFAULT_TIMEOUT_SECONDS)))
 
 
+def get_disable_thinking() -> bool:
+    val = _get_setting("LLM_PROXY_DISABLE_THINKING", ("LLM_PROXY_DISABLE_THINKING",), True)
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+
 def get_max_concurrency() -> int:
     return max(1, int(_get_setting("LLM_PROXY_MAX_CONCURRENCY", ("LLM_PROXY_MAX_CONCURRENCY",), DEFAULT_MAX_CONCURRENCY)))
 
@@ -449,6 +456,17 @@ def validate_chat_completion_payload(raw_body: bytes) -> dict[str, Any]:
                 param="top_logprobs",
             )
         upstream_payload["top_logprobs"] = tlp
+
+    if "chat_template_kwargs" in payload and payload["chat_template_kwargs"] is not None:
+        if not isinstance(payload["chat_template_kwargs"], dict):
+            raise InvalidRequestError(
+                "Field 'chat_template_kwargs' must be an object.",
+                code="invalid_value",
+                param="chat_template_kwargs",
+            )
+        upstream_payload["chat_template_kwargs"] = payload["chat_template_kwargs"]
+    elif get_disable_thinking():
+        upstream_payload["chat_template_kwargs"] = {"enable_thinking": False}
 
     return upstream_payload
 

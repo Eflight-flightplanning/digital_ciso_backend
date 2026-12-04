@@ -422,6 +422,17 @@ class LLMProxyTests(SimpleTestCase):
             dj_settings.REST_FRAMEWORK["DEFAULT_PERMISSION_CLASSES"],
         )
 
+    def test_disable_thinking_flag_controls_chat_template_kwargs(self):
+        from llm_proxy.services import validate_chat_completion_payload
+
+        with override_settings(LLM_PROXY_DISABLE_THINKING=True):
+            p_disabled = validate_chat_completion_payload(json.dumps(_valid_chat_body()).encode("utf-8"))
+        self.assertEqual(p_disabled.get("chat_template_kwargs"), {"enable_thinking": False})
+
+        with override_settings(LLM_PROXY_DISABLE_THINKING=False):
+            p_enabled = validate_chat_completion_payload(json.dumps(_valid_chat_body()).encode("utf-8"))
+        self.assertNotIn("chat_template_kwargs", p_enabled)
+
 
 if __name__ == "__main__":
     unittest.main()
