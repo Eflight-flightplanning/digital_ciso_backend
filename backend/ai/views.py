@@ -750,7 +750,8 @@ def _visible_provider_types(request, tenant_id: str | None) -> set[str] | None:
 
 _ALIAS_RE = re.compile(r"\b(?:GHOST|DORMANT|ACTIVE)-\d{3,4}\b")
 _LIST_RE = re.compile(r"\b(list|names?|who|which (?:users?|accounts?|employees?)|show|them|those|these|each|all of)\b")
-_LIST_LIMIT = {"ghost": 200, "dormant": 60, "active": 60}
+# The whole prompt is capped at advisor.MAX_CONTEXT_CHARS (14,000); ~85 characters a row keeps a list inside it.
+_LIST_LIMIT = {"ghost": 60, "dormant": 60, "active": 60}
 
 
 def _identity_kinds_asked(question: str, history: list[dict[str, str]] | None) -> list[str]:

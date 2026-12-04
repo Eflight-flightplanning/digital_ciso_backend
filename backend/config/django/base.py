@@ -29,9 +29,23 @@ if not SECRET_KEY:
 VLLM_AZURE_ENDPOINT = env("VLLM_AZURE_ENDPOINT", default="http://10.0.0.4:8000/v1")
 VLLM_AZURE_MODEL = env("VLLM_AZURE_MODEL", default="/home/azureuser/models/qwen3.5-9b")
 ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", default="")
-ANTHROPIC_MODEL = env("ANTHROPIC_MODEL", default="qwen3.5-9b")
+ANTHROPIC_MODEL = env("ANTHROPIC_MODEL", default="")  # empty: ai/claude_provider.py picks its default
 DEBUG = env.bool("DJANGO_DEBUG", default=False)
 TESTING = env.bool("TESTING", default=False)
+
+# COMPL-AI Private LLM Proxy (llm_proxy) — secrets loaded strictly from environment
+COMPLAI_CLIENT_API_KEY = env("COMPLAI_CLIENT_API_KEY", default="")
+COMPLAI_CLIENT_API_KEYS = env("COMPLAI_CLIENT_API_KEYS", default="")
+COMPLAI_REVOKED_KEY_IDS = env.list("COMPLAI_REVOKED_KEY_IDS", default=[])
+VLLM_BASE_URL = env("VLLM_BASE_URL", default="") or VLLM_AZURE_ENDPOINT
+VLLM_API_KEY = env("VLLM_API_KEY", default="") or env("VLLM_AZURE_API_KEY", default="")
+COMPLAI_MODEL_ID = env("COMPLAI_MODEL_ID", default="/home/azureuser/models/qwen3.5-9b")
+LLM_PROXY_MAX_BODY_BYTES = env.int("LLM_PROXY_MAX_BODY_BYTES", default=1048576)
+LLM_PROXY_MAX_PROMPT_TOKENS = env.int("LLM_PROXY_MAX_PROMPT_TOKENS", default=6144)
+LLM_PROXY_MAX_OUTPUT_TOKENS = env.int("LLM_PROXY_MAX_OUTPUT_TOKENS", default=2048)
+LLM_PROXY_TIMEOUT_SECONDS = env.float("LLM_PROXY_TIMEOUT_SECONDS", default=120.0)
+LLM_PROXY_MAX_CONCURRENCY = env.int("LLM_PROXY_MAX_CONCURRENCY", default=8)
+LLM_PROXY_REQUIRE_HTTPS = env.bool("LLM_PROXY_REQUIRE_HTTPS", default=not DEBUG and not TESTING)
 DJANGO_DELETION_BATCH_SIZE = env.int("DJANGO_DELETION_BATCH_SIZE", default=5000)
 DJANGO_FINDINGS_BATCH_SIZE = env.int("DJANGO_FINDINGS_BATCH_SIZE", default=5000)
 DJANGO_TMP_OUTPUT_DIRECTORY = env.str("DJANGO_TMP_OUTPUT_DIRECTORY", default="/tmp/prowler_api_output")
@@ -104,6 +118,7 @@ INSTALLED_APPS = [
     "nca",
     "client_store",
     "oracle_cis",
+    "llm_proxy",
     "rest_framework",
     "corsheaders",
     "drf_spectacular",
@@ -184,6 +199,9 @@ SIGNUP_ALLOWED_DOMAINS = [
 ]
 # Optional Django-admin lockdown (comma-separated IPs/CIDRs) and path.
 ADMIN_ALLOWED_IPS = env.list("DJANGO_ADMIN_ALLOWED_IPS", default=[])
+# Lock-down: customer API keys (used only by the Digital CISO panel) are accepted only from these IPs/CIDRs,
+# e.g. the panel's outbound address. Empty = no restriction (local development).
+API_KEY_ALLOWED_IPS = env.list("DJANGO_API_KEY_ALLOWED_IPS", default=[])
 ADMIN_URL_PATH = env.str("DJANGO_ADMIN_PATH", default="admin/").lstrip("/")
 
 ROOT_URLCONF = "config.urls"
@@ -253,6 +271,7 @@ REST_FRAMEWORK = {
         "user-signup": env("DJANGO_THROTTLE_SIGNUP", default="5/hour"),
         "ai": env("DJANGO_THROTTLE_AI", default="60/minute"),
         "ai-proxy": env("DJANGO_THROTTLE_AI_PROXY", default="20/minute"),
+        "llm-proxy": env("DJANGO_THROTTLE_LLM_PROXY", default="60/minute"),
         # Custom Attack Paths query endpoint (expensive graph operation).
         "attack-paths-custom-query": env(
             "DJANGO_THROTTLE_ATTACK_PATHS_CUSTOM_QUERY", default="10/minute"

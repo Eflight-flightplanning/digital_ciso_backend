@@ -39,14 +39,12 @@ from .provider import (
 logger = logging.getLogger(__name__)
 
 # Model configuration
-DEFAULT_MODEL = "claude-3-5-sonnet-20241022"
-FALLBACK_MODELS = [
-    "claude-3-5-sonnet-20241022",
-    "claude-3-5-haiku-20241022",
-    "claude-3-5-sonnet-latest",
-    "claude-3-haiku-20240307",
-    "claude-sonnet-4-6",
-]
+DEFAULT_MODEL = "claude-opus-5-5"
+# Tried in order only when a model is not found (404), e.g. a retired ID set in ANTHROPIC_MODEL.
+FALLBACK_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5"]
+# Current models always think before answering, and thinking counts against max_tokens, so the
+# per-call budgets below are a floor for the answer, not the whole reply.
+MIN_REPLY_TOKENS = 16000
 MAX_TOKENS_REASONING = 1500
 MAX_TOKENS_DECISION = 400
 MAX_TOKENS_CORRELATION = 500
@@ -121,14 +119,15 @@ class ClaudeProvider(AIProvider):
             try:
                 response = self._client.messages.create(
                     model=model,
-                    max_tokens=max_tokens,
+                    max_tokens=max(max_tokens, MIN_REPLY_TOKENS),
                     system=system,
                     messages=messages,
                 )
                 if model != self._model:
                     logger.warning("Fallback succeeded with model: %s", model)
                     self._model = model
-                return response.content[0].text
+                # The reply may start with a thinking block; the answer is in the text blocks.
+                return "".join(b.text for b in response.content if b.type == "text")
             except Exception as e:
                 last_exception = e
                 err_str = str(e)

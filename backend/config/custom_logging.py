@@ -15,6 +15,7 @@ class BackendLogger(StrEnum):
     DB = "django.db"
     API = "api"
     TASKS = "tasks"
+    LLM_PROXY = "llm_proxy"
 
 
 # Formatters
@@ -228,6 +229,11 @@ LOGGING = {
         },
         BackendLogger.TASKS: {
             "handlers": ["tasks_console"],
+            "level": LEVEL,
+            "propagate": False,
+        },
+        BackendLogger.LLM_PROXY: {
+            "handlers": ["api_console"],
             "level": LEVEL,
             "propagate": False,
         },

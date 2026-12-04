@@ -1,3 +1,5 @@
+import ipaddress
+import logging
 from math import isfinite
 from uuid import UUID
 
@@ -5,6 +7,7 @@ from api.tenant_scope import bind_tenant
 from api.db_router import MainRouter
 from api.models import TenantAPIKey, TenantAPIKeyManager
 from cryptography.fernet import InvalidToken
+from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 from drf_simple_apikey.backends import APIKeyAuthentication as BaseAPIKeyAuth
@@ -14,6 +17,29 @@ from rest_framework.authentication import BaseAuthentication
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from rest_framework_simplejwt.authentication import JWTAuthentication
+
+
+def _allowed_key_networks():
+    networks = []
+    for entry in getattr(settings, "API_KEY_ALLOWED_IPS", []):
+        try:
+            networks.append(ipaddress.ip_network(entry.strip(), strict=False))
+        except ValueError:
+            logging.getLogger(__name__).error("Invalid DJANGO_API_KEY_ALLOWED_IPS entry: %r", entry)
+    return networks
+
+
+def _from_allowed_network(request) -> bool:
+    """True when API keys may be used from this caller. Uses REMOTE_ADDR only (like the admin allow-list):
+    the reverse proxy must set it; a client-supplied X-Forwarded-For is never trusted."""
+    networks = _allowed_key_networks()
+    if not networks:
+        return True
+    try:
+        ip = ipaddress.ip_address(request.META.get("REMOTE_ADDR", ""))
+    except ValueError:
+        return False
+    return any(ip in net for net in networks)
 
 
 class TenantAPIKeyAuthentication(BaseAPIKeyAuth):
@@ -66,6 +92,10 @@ class TenantAPIKeyAuthentication(BaseAPIKeyAuth):
         if api_key.revoked:
             raise AuthenticationFailed("This API Key has been revoked.")
 
+        # A key whose user was deleted (entity is SET_NULL) has nobody to act as: refuse it cleanly.
+        if api_key.entity_id is None:
+            raise AuthenticationFailed("This API Key has no owner.")
+
         client_ip = request.META.get(package_settings.IP_ADDRESS_HEADER)
         if api_key.blacklisted_ips and client_ip in api_key.blacklisted_ips:
             raise AuthenticationFailed("Access denied from blacklisted IP.")
@@ -77,6 +107,9 @@ class TenantAPIKeyAuthentication(BaseAPIKeyAuth):
 
     def authenticate(self, request: Request):
         prefixed_key = self.get_key(request)
+
+        if not _from_allowed_network(request):
+            raise AuthenticationFailed("API keys are not accepted from this address.")
 
         # Split prefix from key (format: pk_xxxxxxxx.encrypted_key)
         try:

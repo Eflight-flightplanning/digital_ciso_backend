@@ -104,14 +104,18 @@ python manage.py runserver 0.0.0.0:8000
 ```
 > Server will be accessible at `http://localhost:8000`.
 
-### 4. Start the Celery Worker (Optional: For Heavy Background Scans)
+### 4. Start the Celery Worker (Required)
 
 In a separate terminal window:
 ```powershell
 cd d:\security_platform\backend
 .\.venv\Scripts\activate
-python -m celery -A config worker -l INFO -P solo
+python -m celery -A config worker -l INFO -P solo -Q celery,scans,compliance,overview,attack-paths-scans,backfill,deletion,integrations,scan-reports
 ```
+
+> Without a worker, scans still finish, but the dashboard totals, attack surface and reports are never built.
+> The worker must listen on every queue (`-Q ...`); without `-Q` it only reads the default `celery` queue.
+> Scans that finished while no worker was running can be rebuilt with the `reaggregate-all-finding-group-summaries` task.
 
 ---
 

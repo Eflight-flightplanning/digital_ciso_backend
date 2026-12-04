@@ -81,6 +81,10 @@ DATABASES["default"] = DATABASES["prowler_user"]
 
 label_postgres_connections(DATABASES)  # noqa: F405
 
+# Same as production: Django's own tables (sessions, task results, ...) are written through the admin
+# connection, never the row-level-security role. Without this the Celery worker cannot save task results.
+DATABASE_ROUTERS = ["api.db_router.MainRouter"]
+
 REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"] = tuple(  # noqa: F405
     render_class
     for render_class in REST_FRAMEWORK["DEFAULT_RENDERER_CLASSES"]  # noqa: F405
