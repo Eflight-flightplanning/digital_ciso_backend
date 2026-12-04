@@ -74,7 +74,28 @@ class VLLMAzureProvider(AIProvider):
         if not self.base_url.endswith("/v1"):
             self.base_url = f"{self.base_url}/v1"
 
-        self.api_key = api_key or os.getenv("VLLM_AZURE_API_KEY") or os.getenv("VLLM_API_KEY", "EMPTY")
+        placeholder_keys = {"", "empty", "none", "null", "private-internal-vllm"}
+
+        def _real_key(val: str | None) -> str | None:
+            if not val or not isinstance(val, str):
+                return None
+            cleaned = val.strip()
+            return None if cleaned.lower() in placeholder_keys else cleaned
+
+        django_api_key = None
+        try:
+            from django.conf import settings
+            django_api_key = getattr(settings, "VLLM_API_KEY", None)
+        except Exception:
+            pass
+
+        self.api_key = (
+            _real_key(api_key)
+            or _real_key(os.getenv("VLLM_API_KEY"))
+            or _real_key(os.getenv("VLLM_AZURE_API_KEY"))
+            or _real_key(django_api_key)
+            or "EMPTY"
+        )
         self.model = (
             model_name
             or os.getenv("VLLM_MODEL_NAME")
