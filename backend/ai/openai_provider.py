@@ -48,7 +48,9 @@ class OpenAIProvider(AIProvider):
                 kwargs["base_url"] = base_url
 
             self._client = OpenAI(**kwargs)
-            self._model = model_name or os.getenv("OPENAI_MODEL", DEFAULT_OPENAI_MODEL)
+            self._explicit_model = bool(model_name and model_name.strip())
+            self._has_custom_base_url = bool(base_url and base_url.strip())
+            self._model = model_name.strip() if self._explicit_model else os.getenv("OPENAI_MODEL", DEFAULT_OPENAI_MODEL)
         except ImportError as e:
             logger.error("openai package required: %s", e)
             raise RuntimeError("openai package required. Install with: pip install openai") from e
@@ -76,8 +78,11 @@ class OpenAIProvider(AIProvider):
         history: list[dict[str, str]] | None = None,
         json_mode: bool = True,
     ) -> str:
-        """Call OpenAI with automatic model fallback and multi-turn history."""
-        models_to_try = [self._model] + [m for m in DEFAULT_FALLBACK_MODELS if m != self._model]
+        """Call OpenAI with model fallback when using default OpenAI models, and multi-turn history."""
+        if getattr(self, "_explicit_model", False) or getattr(self, "_has_custom_base_url", False):
+            models_to_try = [self._model]
+        else:
+            models_to_try = [self._model] + [m for m in DEFAULT_FALLBACK_MODELS if m != self._model]
         last_exception = None
 
         messages = [{"role": "system", "content": system}]
@@ -148,6 +153,45 @@ class OpenAIProvider(AIProvider):
             raw_response=data,
         )
 
+    def recommend_decision(
+        self,
+        reasoning: ReasoningOutput,
+        risk_score: int,
+        risk_level: str,
+        policy: dict[str, Any],
+        normalized_finding: dict[str, Any],
+    ) -> DecisionOutput:
+        user_message = (
+            f"Reasoning:\n{json.dumps(reasoning.to_dict(), indent=2)}\n\n"
+            f"Risk Score: {risk_score} ({risk_level})\n"
+            f"Policy:\n{json.dumps(policy, indent=2)}\n\n"
+            f"Finding:\n{json.dumps(normalized_finding, indent=2)}"
+        )
+        raw = self._call(DECISION_SYSTEM_PROMPT, user_message, 400)
+        data = self._parse_json(raw)
+        return DecisionOutput(
+            decision=str(data.get("decision") or data.get("action") or "REVIEW_REQUIRED"),
+            priority=str(data.get("priority") or "P2"),
+            reason=str(data.get("reason") or data.get("rationale") or ""),
+            recommended_owner=str(data.get("recommended_owner") or "Security Team"),
+            requires_human_approval=bool(data.get("requires_human_approval", True)),
+            requires_rescan=bool(data.get("requires_rescan", False)),
+        )
+
+    def analyze_correlation(
+        self,
+        findings: list[dict[str, Any]],
+    ) -> CorrelationOutput:
+        user_message = f"Findings to correlate:\n{json.dumps(findings, indent=2)}"
+        raw = self._call(CORRELATION_SYSTEM_PROMPT, user_message, 500)
+        data = self._parse_json(raw)
+        return CorrelationOutput(
+            findings=data.get("findings", [f.get("id", "") for f in findings]),
+            summary=str(data.get("summary", "")),
+            risk_amplification=int(data.get("risk_amplification", 0)),
+            confidence=float(data.get("confidence", 0.85)),
+        )
+
     def decide_action(
         self,
         finding_id: str,
@@ -155,20 +199,12 @@ class OpenAIProvider(AIProvider):
         policy_rules: list[dict[str, Any]],
         context: dict[str, Any],
     ) -> DecisionOutput:
-        user_message = (
-            f"Finding ID: {finding_id}\n\n"
-            f"Reasoning Summary:\n{reasoning_output.to_dict()}\n\n"
-            f"Policy Rules:\n{json.dumps(policy_rules, indent=2)}\n\n"
-            f"Context:\n{json.dumps(context, indent=2)}"
-        )
-        raw = self._call(DECISION_SYSTEM_PROMPT, user_message, 400)
-        data = self._parse_json(raw)
-        return DecisionOutput(
-            action=data.get("action", "AUTO_REMEDIATE_LOW_RISK"),
-            rationale=data.get("rationale", ""),
-            risk_reduction=int(data.get("risk_reduction", 50)),
-            confidence=float(data.get("confidence", 0.9)),
-            rollback_plan=data.get("rollback_plan", ""),
+        return self.recommend_decision(
+            reasoning_output,
+            risk_score=int(context.get("risk_score", 50)),
+            risk_level=str(context.get("risk_level", "MEDIUM")),
+            policy={"rules": policy_rules},
+            normalized_finding={"id": finding_id, **context},
         )
 
     def correlate_findings(
@@ -176,18 +212,7 @@ class OpenAIProvider(AIProvider):
         findings: list[dict[str, Any]],
         network_topology: dict[str, Any],
     ) -> CorrelationOutput:
-        user_message = (
-            f"Findings to correlate:\n{json.dumps(findings, indent=2)}\n\n"
-            f"Network Topology:\n{json.dumps(network_topology, indent=2)}"
-        )
-        raw = self._call(CORRELATION_SYSTEM_PROMPT, user_message, 500)
-        data = self._parse_json(raw)
-        return CorrelationOutput(
-            findings=data.get("findings", [f.get("id", "") for f in findings]),
-            summary=data.get("summary", ""),
-            risk_amplification=int(data.get("risk_amplification", 0)),
-            confidence=float(data.get("confidence", 0.85)),
-        )
+        return self.analyze_correlation(findings)
 
     def answer_advisor_query(
         self,

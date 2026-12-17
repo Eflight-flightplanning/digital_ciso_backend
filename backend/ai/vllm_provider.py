@@ -107,23 +107,36 @@ class VLLMAzureProvider(AIProvider):
         self.timeout = float(os.getenv("VLLM_TIMEOUT_SECONDS", str(DEFAULT_TIMEOUT)))
 
     def _resolve_model_name(self) -> str:
-        """Dynamically resolve the exact model ID registered in vLLM to prevent 404 model not found errors."""
+        """Resolve the configured model ID against /v1/models, preferring self.model if available."""
         if hasattr(self, "_active_model_id") and self._active_model_id:
             return self._active_model_id
+        configured = (self.model or "").strip()
         try:
             url = f"{self.base_url}/models"
             headers = {"Authorization": f"Bearer {self.api_key}"}
-            with httpx.Client(timeout=httpx.Timeout(connect=2.5, read=5.0)) as client:
+            with httpx.Client(timeout=httpx.Timeout(5.0, connect=2.5)) as client:
                 res = client.get(url, headers=headers)
                 if res.is_success:
                     data = res.json().get("data", [])
-                    if data and isinstance(data, list) and len(data) > 0 and "id" in data[0]:
-                        self._active_model_id = str(data[0]["id"])
-                        logger.info("vLLM active model dynamically auto-resolved: %s", self._active_model_id)
-                        return self._active_model_id
+                    if data and isinstance(data, list):
+                        ids = [str(item["id"]) for item in data if isinstance(item, dict) and "id" in item]
+                        if configured and configured in ids:
+                            self._active_model_id = configured
+                            return self._active_model_id
+                        # Match exact basename when vLLM exposes full filesystem path or vice versa
+                        if configured:
+                            cfg_tail = configured.rstrip("/").split("/")[-1]
+                            for mid in ids:
+                                if mid.rstrip("/").split("/")[-1] == cfg_tail:
+                                    self._active_model_id = mid
+                                    return self._active_model_id
+                        if ids:
+                            self._active_model_id = configured or ids[0]
+                            logger.info("vLLM active model resolved: %s", self._active_model_id)
+                            return self._active_model_id
         except Exception as e:
             logger.debug("Could not auto-discover vLLM model: %s", e)
-        return self.model or DEFAULT_MODEL
+        return configured or DEFAULT_MODEL
 
     def _call_vllm_chat(
         self,

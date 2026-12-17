@@ -16,6 +16,9 @@ import {
   Database,
   Activity,
   ShieldAlert,
+  Trash2,
+  Plus,
+  Globe,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import {
@@ -23,8 +26,12 @@ import {
   PanelTitle,
   Chip,
 } from "@/components/ui-kit/primitives";
-import { api, jsonApiBody } from "@/lib/api-client";
-import { useLLMConfigs } from "@/hooks/use-api";
+import {
+  useLLMConfigs,
+  useCreateLLMConfig,
+  useDeleteLLMConfig,
+  useTestLLMConnection,
+} from "@/hooks/use-api";
 
 export const Route = createFileRoute("/ai/settings")({
   // Settings are for roles that can change the platform; read-only roles go to the dashboard.
@@ -40,12 +47,16 @@ export const Route = createFileRoute("/ai/settings")({
 });
 
 function AISettingsPage() {
-  const [vllmEndpoint, setVllmEndpoint] = useState("http://10.0.0.4:8000/v1");
-  const [modelName, setModelName] = useState("/home/azureuser/models/qwen3.5-9b");
+  const [profileName, setProfileName] = useState("OpenAI Open-Weight (gpt-oss-20b)");
+  const [providerType, setProviderType] = useState("vllm_azure");
+  const [vllmEndpoint, setVllmEndpoint] = useState("http://localhost:8000/v1");
+  const [modelName, setModelName] = useState("openai/gpt-oss-20b");
   const [vllmApiKey, setVllmApiKey] = useState("");
   const [testingConnection, setTestingConnection] = useState(false);
-  const [connectionStatus, setConnectionStatus] = useState<"healthy" | "testing" | "error">("healthy");
-  const [savedSuccess, setSavedSuccess] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<"idle" | "healthy" | "testing" | "error">("idle");
+  const [connectionDetail, setConnectionDetail] = useState<string>("");
+  const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Guardrail settings
   const [requireApprovalP1, setRequireApprovalP1] = useState(true);
@@ -61,40 +72,80 @@ function AISettingsPage() {
   }, []);
 
   const { data: apiConfigs } = useLLMConfigs();
+  const createConfig = useCreateLLMConfig();
+  const deleteConfig = useDeleteLLMConfig();
+  const testConn = useTestLLMConnection();
+
+  const applyPreset = (preset: "oss_vllm" | "oss_ollama" | "openai_frontier") => {
+    setConnectionStatus("idle");
+    setConnectionDetail("");
+    if (preset === "oss_vllm") {
+      setProfileName("OpenAI Open-Weight (gpt-oss-20b • vLLM)");
+      setProviderType("vllm_azure");
+      setVllmEndpoint("http://20.235.254.33:8000/v1");
+      setModelName("openai/gpt-oss-20b");
+      setVllmApiKey("");
+    } else if (preset === "oss_ollama") {
+      setProfileName("OpenAI Open-Weight (gpt-oss:20b • Ollama)");
+      setProviderType("ollama");
+      setVllmEndpoint("http://localhost:11434/v1");
+      setModelName("gpt-oss:20b");
+      setVllmApiKey("");
+    } else {
+      setProfileName("OpenAI Frontier (GPT-4o)");
+      setProviderType("openai");
+      setVllmEndpoint("https://api.openai.com/v1");
+      setModelName("gpt-4o");
+      setVllmApiKey("");
+    }
+  };
 
   const handleTestConnection = async () => {
     setTestingConnection(true);
     setConnectionStatus("testing");
+    setConnectionDetail("");
     try {
-      // Simulate real-time health check against vLLM server
-      await new Promise((resolve) => setTimeout(resolve, 800));
-      setConnectionStatus("healthy");
-    } catch {
+      const res = await testConn.mutateAsync({
+        provider_type: providerType,
+        base_url: vllmEndpoint.trim(),
+        model_name: modelName.trim(),
+        api_key: vllmApiKey.trim() || undefined,
+      });
+      if (res.ok) {
+        setConnectionStatus("healthy");
+        const found = res.models?.length ? ` · Models: ${res.models.slice(0, 3).join(", ")}` : "";
+        setConnectionDetail(`Reachable in ${res.latency_ms ?? 0} ms${found}`);
+      } else {
+        setConnectionStatus("error");
+        setConnectionDetail(res.detail || "Unable to reach endpoint.");
+      }
+    } catch (err) {
       setConnectionStatus("error");
+      setConnectionDetail(err instanceof Error ? err.message : "Connection check failed.");
     } finally {
       setTestingConnection(false);
     }
   };
 
   const handleSave = async () => {
+    setErrorMessage(null);
     localStorage.setItem("dciso-vllm-endpoint", vllmEndpoint.trim());
     localStorage.setItem("dciso-vllm-model", modelName.trim());
 
     try {
-      await api.post(
-        "/tenant-llm-configs",
-        jsonApiBody("tenant-llm-configs", {
-          provider: "vllm_azure",
-          api_key: vllmApiKey.trim() || "private-internal-vllm",
-          model_id: modelName.trim(),
-          is_enabled: true,
-        })
-      );
-    } catch {
-      // Demo fallback
+      await createConfig.mutateAsync({
+        name: profileName.trim() || `${providerType} (${modelName.trim()})`,
+        provider_type: providerType,
+        base_url: vllmEndpoint.trim() || "http://localhost:8000/v1",
+        model_name: modelName.trim(),
+        api_key: vllmApiKey.trim() || "EMPTY",
+        is_active: true,
+      });
+      setSavedMessage("Model profile saved and added to Spectra selector.");
+      setTimeout(() => setSavedMessage(null), 3000);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Failed to save model profile.");
     }
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 2500);
   };
 
   return (
@@ -104,17 +155,24 @@ function AISettingsPage() {
       actions={
         <button
           onClick={handleSave}
-          className="inline-flex h-10 min-w-[150px] items-center justify-center gap-2 rounded-xl bg-primary px-5 text-xs font-semibold text-primary-foreground shadow-sm transition-all hover:bg-primary/90 active:scale-95 cursor-pointer"
+          disabled={createConfig.isPending}
+          className="inline-flex h-10 min-w-[165px] items-center justify-center gap-2 rounded-xl bg-primary px-5 text-xs font-semibold text-primary-foreground shadow-sm transition-all hover:bg-primary/90 disabled:opacity-50 active:scale-95 cursor-pointer"
         >
-          <Save className="h-3.5 w-3.5" />
-          <span>Save Configuration</span>
+          <Plus className="h-3.5 w-3.5" />
+          <span>{createConfig.isPending ? "Saving..." : "Add Model Profile"}</span>
         </button>
       }
     >
-      {savedSuccess && (
+      {savedMessage && (
         <div className="mb-6 flex items-center justify-between rounded-xl border border-success/30 bg-success/10 p-3 text-xs font-semibold text-success animate-in fade-in">
-          <span>Sovereign AI configuration saved successfully.</span>
-          <button onClick={() => setSavedSuccess(false)}>✕</button>
+          <span>{savedMessage}</span>
+          <button onClick={() => setSavedMessage(null)}>✕</button>
+        </div>
+      )}
+      {errorMessage && (
+        <div className="mb-6 flex items-center justify-between rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs font-semibold text-rose-400 animate-in fade-in">
+          <span>{errorMessage}</span>
+          <button onClick={() => setErrorMessage(null)}>✕</button>
         </div>
       )}
 
@@ -303,24 +361,81 @@ function AISettingsPage() {
         </div>
       </div>
 
-      {/* ── Private vLLM Node Configuration ── */}
+      {/* ── Frontier vs Open-Weight Model Profiles ── */}
       <div className="mb-6 rounded-2xl border border-border/80 bg-surface/80 p-5 sm:p-6 backdrop-blur-sm shadow-sm">
         <PanelTitle
-          title="Private AI Engine — Sovereign vLLM Cluster Configuration"
-          hint="All 3 agents operate exclusively on your private Digital CISO LLM instance with zero data egress and zero external API dependencies."
+          title="Model Profiles — Open-Weight (Self-Hosted) & Frontier Comparison"
+          hint="Register both self-hosted OpenAI open-weight models (gpt-oss-20b/120b) and frontier cloud models so your team can benchmark them side-by-side in Spectra."
         />
 
-        <div className="mt-5 space-y-4 max-w-2xl">
+        <div className="mt-4 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => applyPreset("oss_vllm")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-400 hover:bg-emerald-500/20 cursor-pointer"
+          >
+            <Lock className="h-3.5 w-3.5" />
+            <span>Preset: OpenAI Open-Weight (vLLM)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset("oss_ollama")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-400 hover:bg-emerald-500/20 cursor-pointer"
+          >
+            <Cpu className="h-3.5 w-3.5" />
+            <span>Preset: OpenAI Open-Weight (Ollama)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset("openai_frontier")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-400 hover:bg-cyan-500/20 cursor-pointer"
+          >
+            <Globe className="h-3.5 w-3.5" />
+            <span>Preset: OpenAI Frontier (GPT-4o)</span>
+          </button>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 max-w-4xl">
           <div>
             <label className="section-label mb-1.5 block text-xs font-semibold text-foreground">
-              Private vLLM Inference Endpoint
+              Profile Display Name
+            </label>
+            <input
+              type="text"
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+              placeholder="e.g. OpenAI gpt-oss-20b (Private GPU)"
+              className="h-10 w-full rounded-xl border border-border bg-surface-2/60 px-3.5 text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors hover:border-primary/40 focus:border-primary"
+            />
+          </div>
+
+          <div>
+            <label className="section-label mb-1.5 block text-xs font-semibold text-foreground">
+              Provider Type
+            </label>
+            <select
+              value={providerType}
+              onChange={(e) => setProviderType(e.target.value)}
+              className="h-10 w-full rounded-xl border border-border bg-surface-2/60 px-3 text-xs text-foreground outline-none transition-colors hover:border-primary/40 focus:border-primary cursor-pointer"
+            >
+              <option value="vllm_azure">vLLM (Self-Hosted Open-Weight)</option>
+              <option value="ollama">Ollama (Local Open-Weight)</option>
+              <option value="openai">OpenAI (Frontier API)</option>
+              <option value="azure_openai">Azure OpenAI (Frontier)</option>
+              <option value="anthropic_claude">Anthropic Claude (Frontier)</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="section-label mb-1.5 block text-xs font-semibold text-foreground">
+              Inference Endpoint (/v1)
             </label>
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
                 <Server className="absolute top-2.5 left-3 h-4 w-4 text-muted-foreground" />
                 <input
                   type="text"
-                  placeholder="http://10.0.0.4:8000/v1"
+                  placeholder="http://localhost:8000/v1"
                   value={vllmEndpoint}
                   onChange={(e) => setVllmEndpoint(e.target.value)}
                   className="h-10 w-full rounded-xl border border-border bg-surface-2/60 pr-4 pl-9 font-mono text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors hover:border-primary/40 focus:border-primary"
@@ -328,6 +443,7 @@ function AISettingsPage() {
               </div>
 
               <button
+                type="button"
                 onClick={handleTestConnection}
                 disabled={testingConnection}
                 className="inline-flex h-10 min-w-[140px] items-center justify-center gap-2 rounded-xl border border-border bg-surface-2 px-4 text-xs font-semibold text-foreground transition-all hover:border-primary/50 hover:text-primary active:scale-95 cursor-pointer"
@@ -342,13 +458,13 @@ function AISettingsPage() {
 
           <div>
             <label className="section-label mb-1.5 block text-xs font-semibold text-foreground">
-              Model Identifier (Private Path)
+              Model Identifier
             </label>
             <div className="relative">
               <Cpu className="absolute top-2.5 left-3 h-4 w-4 text-muted-foreground" />
               <input
                 type="text"
-                placeholder="/home/azureuser/models/digital-ciso-llm"
+                placeholder="openai/gpt-oss-20b"
                 value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
                 className="h-10 w-full rounded-xl border border-border bg-surface-2/60 pr-4 pl-9 font-mono text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors hover:border-primary/40 focus:border-primary"
@@ -356,23 +472,87 @@ function AISettingsPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs pt-1">
+          <div>
+            <label className="section-label mb-1.5 block text-xs font-semibold text-foreground">
+              API Key (optional for local/private vLLM)
+            </label>
+            <div className="relative">
+              <Lock className="absolute top-2.5 left-3 h-4 w-4 text-muted-foreground" />
+              <input
+                type="password"
+                placeholder="sk-... or leave blank for private vLLM"
+                value={vllmApiKey}
+                onChange={(e) => setVllmApiKey(e.target.value)}
+                className="h-10 w-full rounded-xl border border-border bg-surface-2/60 pr-4 pl-9 font-mono text-xs text-foreground placeholder:text-muted-foreground outline-none transition-colors hover:border-primary/40 focus:border-primary"
+              />
+            </div>
+          </div>
+
+          <div className="sm:col-span-2 flex items-center gap-2 text-xs pt-1">
             {connectionStatus === "healthy" ? (
               <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
-                <CheckCircle2 className="h-4 w-4" /> Private Digital CISO LLM Instance Online · Zero External Egress
+                <CheckCircle2 className="h-4 w-4 shrink-0" /> {connectionDetail || "Endpoint online"}
               </span>
             ) : connectionStatus === "error" ? (
               <span className="flex items-center gap-1.5 text-rose-400 font-medium">
-                <AlertCircle className="h-4 w-4" /> Unable to reach private vLLM node. Verify cluster network connectivity.
+                <AlertCircle className="h-4 w-4 shrink-0" /> {connectionDetail || "Unable to reach endpoint."}
               </span>
-            ) : (
+            ) : connectionStatus === "testing" ? (
               <span className="flex items-center gap-1.5 text-muted-foreground">
                 <ShieldCheck className="h-4 w-4 text-muted-foreground" />
-                Testing private node latency...
+                Probing /v1/models...
               </span>
+            ) : (
+              <span className="text-muted-foreground">Click &quot;Test Connection&quot; to verify /v1/models before saving.</span>
             )}
           </div>
         </div>
+
+        {/* Saved Profiles List */}
+        {apiConfigs && apiConfigs.items.length > 0 && (
+          <div className="mt-6 border-t border-border/60 pt-4">
+            <div className="text-xs font-semibold text-foreground mb-3">
+              Registered Tenant Model Profiles ({apiConfigs.items.length})
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {apiConfigs.items.map((cfg: Record<string, unknown>) => {
+                const ptype = String(cfg.provider_type || "vllm_azure");
+                const isFrontier = ["openai", "azure_openai", "anthropic_claude"].includes(ptype);
+                return (
+                  <div
+                    key={String(cfg.id)}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-border/80 bg-surface-2/40 p-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-foreground truncate">{String(cfg.name || cfg.model_name)}</span>
+                        <span
+                          className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold border ${isFrontier
+                            ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"
+                            : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                            }`}
+                        >
+                          {isFrontier ? "Frontier" : "Open-Weight"}
+                        </span>
+                      </div>
+                      <div className="mt-1 font-mono text-[11px] text-muted-foreground truncate">
+                        {String(cfg.model_name || "")} · {String(cfg.base_url || "")}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => deleteConfig.mutate(String(cfg.id))}
+                      className="rounded-lg p-1.5 text-muted-foreground hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0"
+                      title="Remove profile"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ── Remediation Guardrails ── */}

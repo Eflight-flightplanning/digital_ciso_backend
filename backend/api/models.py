@@ -6832,6 +6832,7 @@ class TenantLLMConfig(RowLevelSecurityProtectedModel):
     """
     class ProviderType(models.TextChoices):
         VLLM_AZURE = "vllm_azure", _("vLLM (Azure VM)")
+        OPENAI = "openai", _("OpenAI (Frontier)")
         AZURE_OPENAI = "azure_openai", _("Azure OpenAI")
         ANTHROPIC_CLAUDE = "anthropic_claude", _("Anthropic Claude")
         OLLAMA = "ollama", _("Ollama / Local")

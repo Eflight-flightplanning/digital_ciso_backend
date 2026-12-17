@@ -481,15 +481,243 @@ class AIDecisionCreateJiraTicketView(TenantScopedAPIView):
             )
 
 
+def _prepare_advisor_context(request: Request) -> tuple[dict[str, Any] | None, Response | None]:
+    """Parse advisor request payload, sanitize input, enforce RBAC scope, and retrieve grounded context."""
+    raw_data = request.data
+    if isinstance(raw_data, dict):
+        _attrs = raw_data.get("data", {}).get("attributes", {}) if isinstance(raw_data.get("data"), dict) else raw_data.get("attributes", {})
+        if not isinstance(_attrs, dict):
+            _attrs = {}
+        question = (raw_data.get("question") or _attrs.get("question") or "").strip()
+        history = raw_data.get("history") or _attrs.get("history") or []
+        scope_name = str(_attrs.get("scope") or raw_data.get("scope") or "").strip().lower() or None
+        raw_prov = _attrs.get("provider") or raw_data.get("provider")
+        config_id = str(_attrs.get("config_id") or raw_data.get("config_id") or "").strip() or None
+        config_a_id = str(_attrs.get("config_a_id") or raw_data.get("config_a_id") or "").strip() or None
+        config_b_id = str(_attrs.get("config_b_id") or raw_data.get("config_b_id") or "").strip() or None
+    else:
+        question = ""
+        history = []
+        scope_name = None
+        raw_prov = None
+        config_id = None
+        config_a_id = None
+        config_b_id = None
+
+    if not isinstance(history, list):
+        history = []
+
+    if not question:
+        return None, Response(
+            {"errors": [{"status": "400", "title": "Bad Request", "detail": "question is required"}]},
+            status=400,
+            content_type="application/vnd.api+json",
+        )
+
+    if len(question) > 1000:
+        return None, Response(
+            {"errors": [{"status": "400", "title": "Bad Request", "detail": "question too long (max 1000 chars)"}]},
+            status=400,
+            content_type="application/vnd.api+json",
+        )
+
+    if scope_name not in (None, "oracle_saas"):
+        return None, Response(
+            {"errors": [{"status": "400", "title": "Bad Request", "detail": "unknown scope"}]},
+            status=400,
+            content_type="application/vnd.api+json",
+        )
+
+    from ai.sanitizer import sanitizer
+
+    clean_question = sanitizer.sanitize_string(question)
+    q_lower = clean_question.lower()
+    detected_provs = []
+    if any(k in q_lower for k in ("oracle saas", "oracle_saas", "oracale saas", "fusion", "erp", "hcm", "saas", "sod matrix", "toxic combination", "idcs")):
+        detected_provs.append("oracle_saas")
+    if any(k in q_lower for k in ("oci", "oracle cloud", "oraclecloud", "oracale cloud", "tenancy", "compartment", "vcn", "security zone", "object storage bucket")):
+        detected_provs.append("oraclecloud")
+    if any(k in q_lower for k in ("azure", "entra", "entra id", "defender", "virtual machine", "vnet", "nsg", "microsoft", "active directory", "iam account", "iam accounts", "privilege escalation", "subscription", "blob storage", "key vault", "app service", "appservice", "app_http", "http_logs", "webapp", "app_")):
+        detected_provs.append("azure")
+    if any(k in q_lower for k in ("aws", "amazon", "s3", "ec2", "iam role", "cloudwatch", "guardduty", "cloudtrail", "dynamodb", "sqs", "sns", "lambda", "rds", "kms", "route53")):
+        detected_provs.append("aws")
+    if any(k in q_lower for k in ("gcp", "google cloud", "bigquery", "cloud storage", "gke", "cloud function", "cloud sql", "service account")):
+        detected_provs.append("gcp")
+    if any(k in q_lower for k in ("k8s", "kubernetes", "pod", "deployment", "clusterrole", "kube-apiserver", "daemonset", "statefulset", "ingress", "serviceaccount")):
+        detected_provs.append("kubernetes")
+    if any(k in q_lower for k in ("github", "repository", "branch protection", "github actions", "dependabot", "codeql")):
+        detected_provs.append("github")
+    if any(k in q_lower for k in ("m365", "microsoft 365", "office 365", "exchange online", "sharepoint", "intune")):
+        detected_provs.append("m365")
+    if any(k in q_lower for k in ("alibaba", "aliyun", "actiontrail")):
+        detected_provs.append("alibabacloud")
+    if any(k in q_lower for k in ("cloudflare", "dnssec", "waf ruleset")):
+        detected_provs.append("cloudflare")
+    if any(k in q_lower for k in ("okta", "okta user", "okta application")):
+        detected_provs.append("okta")
+
+    provider_filter = None
+    if scope_name:
+        provider_filter = scope_name
+    elif len(detected_provs) == 1 and not any(m in q_lower for m in ("multi-cloud", "multicloud", "all cloud", "across", "both", "overall", "compare", "posture")):
+        provider_filter = detected_provs[0]
+    elif len(detected_provs) > 1 or any(m in q_lower for m in ("multi-cloud", "multicloud", "all cloud", "across", "both", "overall", "compare", "posture")):
+        provider_filter = None
+    elif raw_prov:
+        p_lower = str(raw_prov).strip().lower()
+        prov_aliases = {
+            "oracle_saas": "oracle_saas", "oracle-saas": "oracle_saas", "fusion": "oracle_saas",
+            "fusion_saas": "oracle_saas", "fusion-saas": "oracle_saas", "oracle fusion saas": "oracle_saas", "oracle saas": "oracle_saas",
+            "oci": "oraclecloud", "oracle": "oraclecloud", "oraclecloud": "oraclecloud",
+            "azure": "azure", "az": "azure",
+            "aws": "aws", "amazon": "aws",
+            "gcp": "gcp", "google": "gcp", "googlecloud": "gcp",
+            "k8s": "kubernetes", "kubernetes": "kubernetes",
+            "github": "github", "gh": "github",
+            "m365": "m365", "microsoft365": "m365", "o365": "m365", "office365": "m365",
+            "alibabacloud": "alibabacloud", "alibaba": "alibabacloud", "aliyun": "alibabacloud",
+            "cloudflare": "cloudflare", "cf": "cloudflare",
+            "okta": "okta",
+        }
+        provider_filter = prov_aliases.get(p_lower, p_lower)
+
+    tenant_id = _request_tenant_id(request)
+
+    connected_providers = []
+    try:
+        from api.models import Provider
+        prov_qs = Provider.objects.all()
+        if tenant_id:
+            prov_qs = prov_qs.filter(tenant_id=tenant_id)
+        for p in prov_qs:
+            connected_providers.append({
+                "id": str(p.id),
+                "provider": str(p.provider).lower(),
+                "alias": str(p.alias or p.provider),
+                "uid": str(p.uid or ""),
+            })
+    except Exception as pe:
+        logger.warning("Could not fetch connected providers for advisor: %s", pe)
+
+    compliance_scores = []
+    try:
+        from api.models import ComplianceOverview
+        co_qs = ComplianceOverview.objects.select_related("scan__provider").order_by("-inserted_at")
+        if tenant_id:
+            co_qs = co_qs.filter(tenant_id=tenant_id)
+        latest_scan: dict[tuple, Any] = {}
+        agg: dict[tuple, dict[str, Any]] = {}
+        for co in co_qs[:2000]:
+            prov = co.scan.provider.provider if (co.scan and co.scan.provider) else ""
+            key = (prov, co.compliance_id)
+            latest_scan.setdefault(key, co.scan_id)
+            if latest_scan[key] != co.scan_id:
+                continue
+            a = agg.setdefault(key, {
+                "provider": prov,
+                "framework": co.framework,
+                "compliance_id": co.compliance_id,
+                "version": co.version or "",
+                "passed": 0, "failed": 0, "manual": 0, "total": 0,
+            })
+            a["passed"] += co.requirements_passed or 0
+            a["failed"] += co.requirements_failed or 0
+            a["manual"] += co.requirements_manual or 0
+            a["total"] = max(a["total"], co.total_requirements or 0)
+        for a in agg.values():
+            evaluated = a["passed"] + a["failed"]
+            a["score"] = round(a["passed"] / evaluated * 100) if evaluated else 0
+            compliance_scores.append(a)
+    except Exception as ce:
+        logger.warning("Could not fetch compliance overviews for advisor: %s", ce)
+
+    allowed_providers = _visible_provider_types(request, tenant_id)
+    if allowed_providers is not None:
+        connected_providers = [p for p in connected_providers if p["provider"] in allowed_providers]
+        compliance_scores = [s for s in compliance_scores if s.get("provider") in allowed_providers]
+        if scope_name and scope_name not in allowed_providers:
+            return None, Response(
+                {"errors": [{"status": "403", "title": "Forbidden", "detail": "Your role has no access to this environment."}]},
+                status=403,
+                content_type="application/vnd.api+json",
+            )
+
+    scope = None
+    if scope_name == "oracle_saas":
+        connected_providers = [p for p in connected_providers if p["provider"] == "oracle_saas"]
+        compliance_scores = [
+            s for s in compliance_scores
+            if s.get("provider") == "oracle_saas" and (s.get("passed", 0) + s.get("failed", 0)) > 0
+        ]
+        scope = _oracle_saas_scope(tenant_id, clean_question, history)
+        aliases = scope.pop("_aliases", None) or {}
+        if aliases:
+            history = _alias_history(history, aliases)
+    else:
+        aliases = {}
+
+    relevant_findings = _retrieve_relevant_findings(
+        request, clean_question, provider=provider_filter, history=history, scope=scope_name,
+        allowed_providers=allowed_providers,
+    )
+
+    return {
+        "tenant_id": tenant_id,
+        "clean_question": clean_question,
+        "history": history,
+        "connected_providers": connected_providers,
+        "compliance_scores": compliance_scores,
+        "relevant_findings": relevant_findings,
+        "scope": scope,
+        "aliases": aliases,
+        "config_id": config_id,
+        "config_a_id": config_a_id,
+        "config_b_id": config_b_id,
+    }, None
+
+
+def _execute_resolved_advisor(
+    ctx: dict[str, Any],
+    ai_provider,
+    model_info: dict[str, Any],
+) -> dict[str, Any]:
+    """Run answer_advisor_query on an already-resolved provider and attach timing/metadata."""
+    import time
+
+    t0 = time.perf_counter()
+    result = ai_provider.answer_advisor_query(
+        question=ctx["clean_question"],
+        relevant_findings=ctx["relevant_findings"],
+        history=ctx["history"],
+        connected_providers=ctx["connected_providers"],
+        compliance_scores=ctx["compliance_scores"],
+        scope=ctx["scope"],
+    )
+    latency_ms = round((time.perf_counter() - t0) * 1000)
+    out = result.to_dict()
+    aliases = ctx["aliases"]
+    if aliases and isinstance(out.get("answer"), str):
+        out["answer"] = _ALIAS_RE.sub(lambda m: aliases.get(m.group(0), m.group(0)), out["answer"])
+    out["model_info"] = {**model_info, "latency_ms": latency_ms}
+    return out
+
+
+def _run_advisor_for_config(ctx: dict[str, Any], config_id: str | None) -> dict[str, Any]:
+    """Resolve one model config on the request thread and execute the advisor query."""
+    from ai.claude_provider import resolve_ai_provider_with_meta
+
+    ai_provider, model_info = resolve_ai_provider_with_meta(
+        tenant_id=ctx["tenant_id"],
+        config_id=config_id,
+    )
+    return _execute_resolved_advisor(ctx, ai_provider, model_info)
+
+
 class AIAdvisorQueryView(TenantScopedAPIView):
     """
     POST /ai/advisor/query  — Ask the AI Advisor a security question
 
-    The advisor:
-    1. Retrieves relevant findings from Prowler DB (filtered vector-style)
-    2. Sanitizes the finding summaries
-    3. Sends compact context to Claude
-    4. Returns grounded answer with finding references
+    Accepts optional `config_id` to route to a specific Frontier or Open-Weight profile.
     """
     parser_classes = [JSONParser, JSONAPIParser]
     renderer_classes = [JSONRenderer, JSONAPIRenderer]
@@ -499,229 +727,169 @@ class AIAdvisorQueryView(TenantScopedAPIView):
         if not _is_ai_enabled():
             return _ai_unavailable_response()
 
-        raw_data = request.data
-        if isinstance(raw_data, dict):
-            _attrs = raw_data.get("data", {}).get("attributes", {}) if "data" in raw_data else raw_data.get("attributes", {})
-            question = (
-                raw_data.get("question")
-                or _attrs.get("question")
-                or ""
-            ).strip()
-            history = raw_data.get("history") or _attrs.get("history") or []
-        else:
-            question = ""
-            history = []
-
-        if not isinstance(history, list):
-            history = []
-
-        if not question:
-            return Response(
-                {"errors": [{"status": "400", "title": "Bad Request", "detail": "question is required"}]},
-                status=400,
-                content_type="application/vnd.api+json",
-            )
-
-        if len(question) > 1000:
-            return Response(
-                {"errors": [{"status": "400", "title": "Bad Request", "detail": "question too long (max 1000 chars)"}]},
-                status=400,
-                content_type="application/vnd.api+json",
-            )
+        ctx, err_resp = _prepare_advisor_context(request)
+        if err_resp is not None:
+            return err_resp
 
         try:
-            from ai.claude_provider import get_ai_provider
-            from ai.sanitizer import sanitizer
-
-            # Sanitize question (may contain injection attempts)
-            clean_question = sanitizer.sanitize_string(question)
-
-            # 1. Natural Language Provider Intent Detection from question (takes highest precedence)
-            q_lower = clean_question.lower()
-            detected_provs = []
-            if any(k in q_lower for k in ("oracle saas", "oracle_saas", "oracale saas", "fusion", "erp", "hcm", "saas", "sod matrix", "toxic combination", "idcs")):
-                detected_provs.append("oracle_saas")
-            if any(k in q_lower for k in ("oci", "oracle cloud", "oraclecloud", "oracale cloud", "tenancy", "compartment", "vcn", "security zone", "object storage bucket")):
-                detected_provs.append("oraclecloud")
-            if any(k in q_lower for k in ("azure", "entra", "entra id", "defender", "virtual machine", "vnet", "nsg", "microsoft", "active directory", "iam account", "iam accounts", "privilege escalation", "subscription", "blob storage", "key vault", "app service", "appservice", "app_http", "http_logs", "webapp", "app_")):
-                detected_provs.append("azure")
-            if any(k in q_lower for k in ("aws", "amazon", "s3", "ec2", "iam role", "cloudwatch", "guardduty", "cloudtrail", "dynamodb", "sqs", "sns", "lambda", "rds", "kms", "route53")):
-                detected_provs.append("aws")
-            if any(k in q_lower for k in ("gcp", "google cloud", "bigquery", "cloud storage", "gke", "cloud function", "cloud sql", "service account")):
-                detected_provs.append("gcp")
-            if any(k in q_lower for k in ("k8s", "kubernetes", "pod", "deployment", "clusterrole", "kube-apiserver", "daemonset", "statefulset", "ingress", "serviceaccount")):
-                detected_provs.append("kubernetes")
-            if any(k in q_lower for k in ("github", "repository", "branch protection", "github actions", "dependabot", "codeql")):
-                detected_provs.append("github")
-            if any(k in q_lower for k in ("m365", "microsoft 365", "office 365", "exchange online", "sharepoint", "intune")):
-                detected_provs.append("m365")
-            if any(k in q_lower for k in ("alibaba", "aliyun", "actiontrail")):
-                detected_provs.append("alibabacloud")
-            if any(k in q_lower for k in ("cloudflare", "dnssec", "waf ruleset")):
-                detected_provs.append("cloudflare")
-            if any(k in q_lower for k in ("okta", "okta user", "okta application")):
-                detected_provs.append("okta")
-
-            _body = request.data if isinstance(request.data, dict) else {}
-            _attrs0 = _body.get("data", {}).get("attributes", {}) if isinstance(_body.get("data"), dict) else {}
-            scope_name = str(_attrs0.get("scope") or _body.get("scope") or "").strip().lower() or None
-            if scope_name not in (None, "oracle_saas"):
-                return Response(
-                    {"errors": [{"status": "400", "title": "Bad Request", "detail": "unknown scope"}]},
-                    status=400,
-                    content_type="application/vnd.api+json",
-                )
-
-            # Question natural language takes highest precedence:
-            provider_filter = None
-            if scope_name:
-                # Embedded in a product dashboard: never leave that product, whatever the question names.
-                provider_filter = scope_name
-            elif len(detected_provs) == 1 and not any(m in q_lower for m in ("multi-cloud", "multicloud", "all cloud", "across", "both", "overall", "compare", "posture")):
-                provider_filter = detected_provs[0]
-            elif len(detected_provs) > 1 or any(m in q_lower for m in ("multi-cloud", "multicloud", "all cloud", "across", "both", "overall", "compare", "posture")):
-                provider_filter = None
-            else:
-                # Fallback to UI dropdown filter if question didn't specify a cloud
-                _attrs = request.data.get("data", {}).get("attributes", {}) if isinstance(request.data, dict) else {}
-                raw_prov = _attrs.get("provider") or (request.data.get("provider") if isinstance(request.data, dict) else None)
-                if raw_prov:
-                    p_lower = str(raw_prov).strip().lower()
-                    if p_lower in ("oracle_saas", "oracle-saas", "fusion", "fusion_saas", "fusion-saas", "oracle fusion saas", "oracle saas"):
-                        provider_filter = "oracle_saas"
-                    elif p_lower in ("oci", "oracle", "oraclecloud"):
-                        provider_filter = "oraclecloud"
-                    elif p_lower in ("azure", "az"):
-                        provider_filter = "azure"
-                    elif p_lower in ("aws", "amazon"):
-                        provider_filter = "aws"
-                    elif p_lower in ("gcp", "google", "googlecloud"):
-                        provider_filter = "gcp"
-                    elif p_lower in ("k8s", "kubernetes"):
-                        provider_filter = "kubernetes"
-                    elif p_lower in ("github", "gh"):
-                        provider_filter = "github"
-                    elif p_lower in ("m365", "microsoft365", "o365", "office365"):
-                        provider_filter = "m365"
-                    elif p_lower in ("alibabacloud", "alibaba", "aliyun"):
-                        provider_filter = "alibabacloud"
-                    elif p_lower in ("cloudflare", "cf"):
-                        provider_filter = "cloudflare"
-                    elif p_lower in ("okta",):
-                        provider_filter = "okta"
-                    else:
-                        provider_filter = p_lower
-
-            # Query tenant connected cloud providers
-            tenant_id = _request_tenant_id(request)
-
-            connected_providers = []
-            try:
-                from api.models import Provider
-                prov_qs = Provider.objects.all()
-                if tenant_id:
-                    prov_qs = prov_qs.filter(tenant_id=tenant_id)
-                for p in prov_qs:
-                    connected_providers.append({
-                        "id": str(p.id),
-                        "provider": str(p.provider).lower(),
-                        "alias": str(p.alias or p.provider),
-                        "uid": str(p.uid or ""),
-                    })
-            except Exception as pe:
-                logger.warning("Could not fetch connected providers for advisor: %s", pe)
-
-            # Retrieve live compliance benchmark scores for the tenant
-            compliance_scores = []
-            try:
-                from api.models import ComplianceOverview
-                co_qs = ComplianceOverview.objects.select_related("scan__provider").order_by("-inserted_at")
-                if tenant_id:
-                    co_qs = co_qs.filter(tenant_id=tenant_id)
-                # One entry per (provider, framework) from its latest scan, regions summed.
-                # Every historical scan and region used to be sent, so the same framework
-                # appeared many times with different numbers.
-                latest_scan: dict[tuple, Any] = {}
-                agg: dict[tuple, dict[str, Any]] = {}
-                for co in co_qs[:2000]:
-                    prov = co.scan.provider.provider if (co.scan and co.scan.provider) else ""
-                    key = (prov, co.compliance_id)
-                    latest_scan.setdefault(key, co.scan_id)
-                    if latest_scan[key] != co.scan_id:
-                        continue
-                    a = agg.setdefault(key, {
-                        "provider": prov,
-                        "framework": co.framework,
-                        "compliance_id": co.compliance_id,
-                        "version": co.version or "",
-                        "passed": 0, "failed": 0, "manual": 0, "total": 0,
-                    })
-                    a["passed"] += co.requirements_passed or 0
-                    a["failed"] += co.requirements_failed or 0
-                    a["manual"] += co.requirements_manual or 0
-                    a["total"] = max(a["total"], co.total_requirements or 0)
-                for a in agg.values():
-                    evaluated = a["passed"] + a["failed"]
-                    a["score"] = round(a["passed"] / evaluated * 100) if evaluated else 0
-                    compliance_scores.append(a)
-            except Exception as ce:
-                logger.warning("Could not fetch compliance overviews for advisor: %s", ce)
-
-            # Read-only / scoped roles: only the clouds the role can see (same rule as the API).
-            allowed_providers = _visible_provider_types(request, tenant_id)
-            if allowed_providers is not None:
-                connected_providers = [p for p in connected_providers if p["provider"] in allowed_providers]
-                compliance_scores = [s for s in compliance_scores if s.get("provider") in allowed_providers]
-                if scope_name and scope_name not in allowed_providers:
-                    return Response(
-                        {"errors": [{"status": "403", "title": "Forbidden", "detail": "Your role has no access to this environment."}]},
-                        status=403,
-                        content_type="application/vnd.api+json",
-                    )
-
-            scope = None
-            if scope_name == "oracle_saas":
-                connected_providers = [p for p in connected_providers if p["provider"] == "oracle_saas"]
-                # Only frameworks the scanner actually evaluated: the rest are 0% with every
-                # requirement manual (e.g. M365 / Kubernetes frameworks), which reads as a failure.
-                compliance_scores = [
-                    s for s in compliance_scores
-                    if s.get("provider") == "oracle_saas" and (s.get("passed", 0) + s.get("failed", 0)) > 0
-                ]
-                scope = _oracle_saas_scope(tenant_id, clean_question, history)
-                # Account names reach the model only as labels (GHOST-001 ...); earlier answers in the history
-                # are relabelled the same way, and the answer is turned back into names below.
-                aliases = scope.pop("_aliases", None) or {}
-                if aliases:
-                    history = _alias_history(history, aliases)
-            else:
-                aliases = {}
-
-            # Retrieve relevant findings from DB — compact summaries only
-            relevant_findings = _retrieve_relevant_findings(
-                request, clean_question, provider=provider_filter, history=history, scope=scope_name,
-                allowed_providers=allowed_providers,
-            )
-
-            ai_provider = get_ai_provider(tenant_id=tenant_id)
-            result = ai_provider.answer_advisor_query(
-                question=clean_question,
-                relevant_findings=relevant_findings,
-                history=history,
-                connected_providers=connected_providers,
-                compliance_scores=compliance_scores,
-                scope=scope,
-            )
-
-            from django.http import JsonResponse
-            out = result.to_dict()
-            if aliases and isinstance(out.get("answer"), str):
-                out["answer"] = _ALIAS_RE.sub(lambda m: aliases.get(m.group(0), m.group(0)), out["answer"])
+            out = _run_advisor_for_config(ctx, ctx["config_id"])
             return JsonResponse(out, status=200)
-
+        except ValueError as ve:
+            return Response(
+                {"errors": [{"status": "404", "title": "Model Not Found", "detail": str(ve)}]},
+                status=404,
+                content_type="application/vnd.api+json",
+            )
         except Exception as e:
             logger.error("AI Advisor query error: %s", e, exc_info=True)
             return _ai_unavailable_response()
+
+
+class AIAdvisorModelsView(TenantScopedAPIView):
+    """GET /ai/advisor/models — List active Frontier & Open-Weight profiles for Spectra."""
+    parser_classes = [JSONParser, JSONAPIParser]
+    renderer_classes = [JSONRenderer, JSONAPIRenderer]
+
+    def get(self, request: Request) -> Response:
+        tenant_id = _request_tenant_id(request)
+        from ai.claude_provider import list_tenant_advisor_models
+        return JsonResponse({"models": list_tenant_advisor_models(tenant_id=tenant_id)}, status=200)
+
+
+class AIAdvisorCompareView(TenantScopedAPIView):
+    """POST /ai/advisor/compare — Run the same sanitized query against two models in parallel."""
+    parser_classes = [JSONParser, JSONAPIParser]
+    renderer_classes = [JSONRenderer, JSONAPIRenderer]
+
+    def post(self, request: Request) -> Response:
+        if not _is_ai_enabled():
+            return _ai_unavailable_response()
+
+        ctx, err_resp = _prepare_advisor_context(request)
+        if err_resp is not None:
+            return err_resp
+
+        from concurrent.futures import ThreadPoolExecutor
+        from ai.claude_provider import list_tenant_advisor_models, resolve_ai_provider_with_meta
+
+        avail = list_tenant_advisor_models(tenant_id=ctx["tenant_id"])
+        avail_by_id = {m["config_id"]: m for m in avail}
+
+        config_a_id = ctx["config_a_id"]
+        config_b_id = ctx["config_b_id"]
+        if not config_a_id or not config_b_id:
+            frontier = next((m["config_id"] for m in avail if m["tier"] == "frontier"), None)
+            open_w = next((m["config_id"] for m in avail if m["tier"] == "open_weight"), None)
+            config_a_id = config_a_id or frontier or (avail[0]["config_id"] if avail else None)
+            config_b_id = config_b_id or open_w or (avail[1]["config_id"] if len(avail) > 1 else config_a_id)
+
+        # Resolve ORM models on the main request thread (preserves RLS/DB session cleanly)
+        resolved_slots: list[tuple[str, Any, dict[str, Any] | None, str | None]] = []
+        for slot, cid in (("a", config_a_id), ("b", config_b_id)):
+            try:
+                prov, info = resolve_ai_provider_with_meta(tenant_id=ctx["tenant_id"], config_id=cid)
+                resolved_slots.append((slot, prov, info, None))
+            except Exception as exc:
+                logger.warning("Compare slot %s (%s) resolution failed: %s", slot, cid, exc)
+                fallback_meta = avail_by_id.get(cid or "", {})
+                resolved_slots.append((
+                    slot,
+                    None,
+                    {
+                        "config_id": cid or "default",
+                        "name": fallback_meta.get("name") or f"Slot {slot.upper()}",
+                        "provider_type": fallback_meta.get("provider_type") or "unknown",
+                        "model_name": fallback_meta.get("model_name") or "unavailable",
+                        "tier": fallback_meta.get("tier") or "open_weight",
+                        "is_sovereign": fallback_meta.get("is_sovereign", True),
+                        "latency_ms": 0,
+                    },
+                    str(exc),
+                ))
+
+        def _run_slot(entry: tuple[str, Any, dict[str, Any] | None, str | None]) -> dict[str, Any]:
+            slot, prov, info, resolve_err = entry
+            if prov is None or resolve_err:
+                return {
+                    "slot": slot,
+                    "answer": f"Model slot `{slot}` could not start: {resolve_err}",
+                    "finding_references": [],
+                    "confidence": 0.0,
+                    "model_info": info,
+                }
+            try:
+                res = _execute_resolved_advisor(ctx, prov, info or {})
+                return {"slot": slot, **res}
+            except Exception as exc:
+                logger.warning("Compare slot %s execution failed: %s", slot, exc)
+                return {
+                    "slot": slot,
+                    "answer": f"Model slot `{slot}` failed: {exc}",
+                    "finding_references": [],
+                    "confidence": 0.0,
+                    "model_info": {**(info or {}), "latency_ms": 0},
+                }
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(_run_slot, resolved_slots))
+
+        return JsonResponse({"results": results}, status=200)
+
+
+class AIAdvisorTestConnectionView(TenantScopedAPIView):
+    """POST /ai/advisor/test-connection — Probe an OpenAI-compatible /v1/models endpoint."""
+    parser_classes = [JSONParser, JSONAPIParser]
+    renderer_classes = [JSONRenderer, JSONAPIRenderer]
+
+    def post(self, request: Request) -> Response:
+        import time
+        from urllib.parse import urlparse
+        import httpx
+        from ai.claude_provider import _clean_real_key
+
+        body = request.data if isinstance(request.data, dict) else {}
+        provider_type = str(body.get("provider_type") or "vllm_azure").strip().lower()
+        base_url = str(body.get("base_url") or "").strip()
+        api_key = _clean_real_key(body.get("api_key"))
+
+        if provider_type == "openai" and not base_url:
+            base_url = "https://api.openai.com/v1"
+            api_key = api_key or _clean_real_key(os.getenv("OPENAI_API_KEY"))
+
+        if not base_url:
+            return JsonResponse({"ok": False, "detail": "base_url is required", "models": []}, status=400)
+
+        parsed = urlparse(base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return JsonResponse({"ok": False, "detail": "Invalid http/https endpoint URL", "models": []}, status=400)
+
+        target = base_url.rstrip("/")
+        if not target.endswith("/v1"):
+            target = f"{target}/v1"
+
+        headers: dict[str, str] = {}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        t0 = time.perf_counter()
+        try:
+            with httpx.Client(timeout=httpx.Timeout(6.0, connect=3.0)) as client:
+                res = client.get(f"{target}/models", headers=headers)
+            latency_ms = round((time.perf_counter() - t0) * 1000)
+            if not res.is_success:
+                return JsonResponse(
+                    {"ok": False, "detail": f"HTTP {res.status_code} from {target}/models", "latency_ms": latency_ms, "models": []},
+                    status=200,
+                )
+            data = res.json().get("data", [])
+            model_ids = [str(m["id"]) for m in data if isinstance(m, dict) and "id" in m][:25]
+            return JsonResponse({"ok": True, "latency_ms": latency_ms, "models": model_ids}, status=200)
+        except Exception as exc:
+            latency_ms = round((time.perf_counter() - t0) * 1000)
+            return JsonResponse(
+                {"ok": False, "detail": f"{type(exc).__name__}: {exc}", "latency_ms": latency_ms, "models": []},
+                status=200,
+            )
 
 
 _CIS_STOP = {

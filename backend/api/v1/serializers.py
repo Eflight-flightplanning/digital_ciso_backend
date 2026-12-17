@@ -4770,6 +4770,8 @@ class DecisionLogSerializer(serializers.ModelSerializer):
 
 
 class TenantLLMConfigSerializer(serializers.ModelSerializer):
+    has_api_key = serializers.SerializerMethodField()
+
     class Meta:
         model = TenantLLMConfig
         fields = [
@@ -4779,13 +4781,26 @@ class TenantLLMConfigSerializer(serializers.ModelSerializer):
             "base_url",
             "model_name",
             "api_key",
+            "has_api_key",
             "temperature",
             "max_tokens",
             "is_active",
             "inserted_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "inserted_at", "updated_at"]
+        read_only_fields = ["id", "has_api_key", "inserted_at", "updated_at"]
+        extra_kwargs = {
+            "api_key": {"write_only": True, "required": False, "allow_blank": True},
+        }
+
+    def get_has_api_key(self, obj) -> bool:
+        key = (getattr(obj, "api_key", "") or "").strip()
+        return bool(key and key.lower() not in {"empty", "none", "null", "private-internal-vllm"})
+
+    def update(self, instance, validated_data):
+        if validated_data.get("api_key") in (None, "", "********"):
+            validated_data.pop("api_key", None)
+        return super().update(instance, validated_data)
 
     class JSONAPIMeta:
         resource_name = "tenant-llm-configs"

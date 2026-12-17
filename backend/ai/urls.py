@@ -1,7 +1,10 @@
 from django.urls import path
 
 from .views import (
+    AIAdvisorCompareView,
+    AIAdvisorModelsView,
     AIAdvisorQueryView,
+    AIAdvisorTestConnectionView,
     AIDecisionCreateJiraTicketView,
     AIDecisionDetailView,
     AIDecisionLogView,
@@ -63,6 +66,21 @@ ai_urlpatterns = [
         "advisor/query",
         AIAdvisorQueryView.as_view(),
         name="ai-advisor-query",
+    ),
+    path(
+        "advisor/models",
+        AIAdvisorModelsView.as_view(),
+        name="ai-advisor-models",
+    ),
+    path(
+        "advisor/compare",
+        AIAdvisorCompareView.as_view(),
+        name="ai-advisor-compare",
+    ),
+    path(
+        "advisor/test-connection",
+        AIAdvisorTestConnectionView.as_view(),
+        name="ai-advisor-test-connection",
     ),
     path(
         "reasoning",

@@ -33,6 +33,7 @@ export const qk = {
   securityDecisions: (params?: Record<string, string>) => ["ai-security-decisions", params ?? {}] as const,
   hitlReviews: () => ["hitl-reviews"] as const,
   llmConfigs: () => ["tenant-llm-configs"] as const,
+  advisorModels: () => ["ai-advisor-models"] as const,
   integrations: () => ["integrations"] as const,
   apiKeys: () => ["api-keys"] as const,
   attackPaths: () => ["attack-paths-scans"] as const,
@@ -207,7 +208,46 @@ export function useGeneratePlaybook() {
   });
 }
 
-// ─── AI: Advisor chat ─────────────────────────────────────────────────────
+// ─── AI: Advisor chat & Frontier vs Open-Weight comparison ──────────────────
+
+export interface AdvisorModelProfile {
+  config_id: string;
+  name: string;
+  provider_type: string;
+  base_url: string;
+  model_name: string;
+  tier: "frontier" | "open_weight";
+  is_sovereign: boolean;
+  source: "tenant_config" | "env";
+}
+
+export interface AdvisorModelInfo {
+  config_id: string;
+  name: string;
+  provider_type: string;
+  model_name: string;
+  tier: "frontier" | "open_weight";
+  is_sovereign: boolean;
+  latency_ms: number;
+}
+
+export interface AdvisorCompareSlotResult {
+  slot: "a" | "b";
+  answer: string;
+  confidence: number;
+  finding_references?: Array<Record<string, string>>;
+  model_info: AdvisorModelInfo;
+}
+
+export function useAIAdvisorModels() {
+  return useQuery({
+    queryKey: qk.advisorModels(),
+    queryFn: async () => {
+      const res = (await api.get("/ai/advisor/models")) as { models?: AdvisorModelProfile[] };
+      return res?.models ?? [];
+    },
+  });
+}
 
 export function useAIAdvisorQuery() {
   return useMutation({
@@ -216,13 +256,51 @@ export function useAIAdvisorQuery() {
       provider,
       history,
       scope,
+      config_id,
     }: {
       question: string;
       provider?: string;
       history?: Array<{ role: string; content: string }>;
       /** Lock Spectra to one product, e.g. "oracle_saas" inside the Oracle SaaS dashboard. */
       scope?: "oracle_saas";
-    }) => api.post("/ai/advisor/query", { question, provider, history, scope }, { jsonApi: false }),
+      config_id?: string;
+    }) => api.post("/ai/advisor/query", { question, provider, history, scope, config_id }, { jsonApi: false }),
+  });
+}
+
+export function useAIAdvisorCompare() {
+  return useMutation({
+    mutationFn: ({
+      question,
+      provider,
+      history,
+      scope,
+      config_a_id,
+      config_b_id,
+    }: {
+      question: string;
+      provider?: string;
+      history?: Array<{ role: string; content: string }>;
+      scope?: "oracle_saas";
+      config_a_id?: string;
+      config_b_id?: string;
+    }) =>
+      api.post<{ results: AdvisorCompareSlotResult[] }>(
+        "/ai/advisor/compare",
+        { question, provider, history, scope, config_a_id, config_b_id },
+        { jsonApi: false },
+      ),
+  });
+}
+
+export function useTestLLMConnection() {
+  return useMutation({
+    mutationFn: (payload: { provider_type: string; base_url: string; model_name?: string; api_key?: string }) =>
+      api.post<{ ok: boolean; latency_ms?: number; models?: string[]; detail?: string }>(
+        "/ai/advisor/test-connection",
+        payload,
+        { jsonApi: false },
+      ),
   });
 }
 
@@ -330,6 +408,35 @@ export function useLLMConfigs() {
     queryFn: async () => {
       const res = await api.get("/tenant-llm-configs");
       return { items: unwrapList(res), meta: unwrapMeta(res) };
+    },
+  });
+}
+
+export function useCreateLLMConfig() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (attrs: {
+      name: string;
+      provider_type: string;
+      base_url: string;
+      model_name: string;
+      api_key?: string;
+      is_active?: boolean;
+    }) => api.post("/tenant-llm-configs", jsonApiBody("tenant-llm-configs", attrs)),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.llmConfigs() });
+      qc.invalidateQueries({ queryKey: qk.advisorModels() });
+    },
+  });
+}
+
+export function useDeleteLLMConfig() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete(`/tenant-llm-configs/${id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: qk.llmConfigs() });
+      qc.invalidateQueries({ queryKey: qk.advisorModels() });
     },
   });
 }

@@ -9296,6 +9296,12 @@ class TenantLLMConfigViewSet(BaseRLSViewSet):
     ordering_fields = ["inserted_at", "updated_at"]
     ordering = ["-inserted_at"]
 
+    def perform_create(self, serializer):
+        tenant_id = getattr(self.request, "tenant_id", None)
+        if not tenant_id and getattr(self.request, "auth", None) is not None and hasattr(self.request.auth, "get"):
+            tenant_id = self.request.auth.get("tenant_id")
+        serializer.save(tenant_id=tenant_id)
+
 
 class FindingAIAnalysisViewSet(BaseRLSViewSet):
     queryset = FindingAIAnalysis.objects.all()

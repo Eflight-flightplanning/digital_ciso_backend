@@ -343,33 +343,204 @@ class ClaudeProvider(AIProvider):
 
 
 # ─────────────────────────────────────────────────────────────
-# Provider factory — returns configured AI provider
+# Provider factory & model catalog helpers
 # ─────────────────────────────────────────────────────────────
 
-def get_ai_provider(tenant_id: str | None = None) -> AIProvider:
-    """Return the configured AI provider instance (OpenAI, Claude, or vLLM)."""
+_OPEN_WEIGHT_PROVIDERS = {"vllm_azure", "vllm", "ollama"}
+_FRONTIER_PROVIDERS = {"openai", "azure_openai", "anthropic_claude", "claude", "gpt-4o", "gpt4"}
+
+
+def _clean_real_key(val: str | None) -> str | None:
+    if not val or not isinstance(val, str):
+        return None
+    cleaned = val.strip()
+    if cleaned.lower() in {"", "empty", "none", "null", "private-internal-vllm", "your_openai_api_key_here", "your_claude_api_key_here"}:
+        return None
+    return cleaned
+
+
+def _classify_model_tier(provider_type: str, base_url: str | None = None, model_name: str | None = None) -> tuple[str, bool]:
+    """Return (tier, is_sovereign) where tier is 'open_weight' or 'frontier'."""
+    ptype = (provider_type or "").strip().lower()
+    url_lower = (base_url or "").strip().lower()
+    model_lower = (model_name or "").strip().lower()
+
+    if ptype in _OPEN_WEIGHT_PROVIDERS:
+        return "open_weight", True
+    if any(tag in model_lower for tag in ("gpt-oss", "qwen", "llama", "mistral", "deepseek")):
+        is_local_or_private = not url_lower or "api.openai.com" not in url_lower
+        return "open_weight", is_local_or_private
+    if ptype in _FRONTIER_PROVIDERS:
+        return "frontier", False
+    return "open_weight", True
+
+
+def _build_provider_from_config(config) -> tuple[AIProvider, dict[str, Any]]:
+    """Instantiate an AIProvider from a TenantLLMConfig row and build safe display metadata."""
+    ptype = (config.provider_type or "").strip().lower()
+    tier, is_sovereign = _classify_model_tier(ptype, config.base_url, config.model_name)
+
+    if ptype in ("openai", "gpt-4o", "gpt4", "azure_openai"):
+        from .openai_provider import OpenAIProvider
+
+        raw_url = (config.base_url or "").strip()
+        # Ignore the TenantLLMConfig column default when configuring official OpenAI Frontier
+        effective_url = None if (ptype == "openai" and raw_url in ("", "http://localhost:8000/v1")) else (raw_url or None)
+        provider = OpenAIProvider(
+            api_key=_clean_real_key(config.api_key),
+            base_url=effective_url,
+            model_name=config.model_name,
+        )
+        model_label = provider._model
+    elif ptype in ("anthropic_claude", "claude"):
+        provider = ClaudeProvider()
+        model_label = provider._model
+    else:
+        from .vllm_provider import VLLMAzureProvider
+
+        provider = VLLMAzureProvider(
+            base_url=config.base_url,
+            api_key=config.api_key,
+            model_name=config.model_name,
+        )
+        model_label = provider.model
+
+    meta = {
+        "config_id": str(config.id),
+        "name": config.name,
+        "provider_type": config.provider_type,
+        "model_name": model_label,
+        "tier": tier,
+        "is_sovereign": is_sovereign,
+    }
+    return provider, meta
+
+
+def list_tenant_advisor_models(tenant_id: str | None = None) -> list[dict[str, Any]]:
+    """Return selectable Frontier and Open-Weight model profiles for a tenant (never exposing API keys)."""
+    models_out: list[dict[str, Any]] = []
+
+    if tenant_id:
+        try:
+            from api.models import TenantLLMConfig
+
+            configs = TenantLLMConfig.objects.filter(tenant_id=tenant_id, is_active=True).order_by("-inserted_at")
+            for cfg in configs:
+                tier, is_sovereign = _classify_model_tier(cfg.provider_type, cfg.base_url, cfg.model_name)
+                models_out.append({
+                    "config_id": str(cfg.id),
+                    "name": cfg.name,
+                    "provider_type": cfg.provider_type,
+                    "base_url": cfg.base_url,
+                    "model_name": cfg.model_name,
+                    "tier": tier,
+                    "is_sovereign": is_sovereign,
+                    "source": "tenant_config",
+                })
+        except Exception as e:
+            logger.warning("Failed to list TenantLLMConfig models: %s", e)
+
+    # Include configured environment profiles so teams can test Frontier vs Open-Weight out of the box
+    vllm_endpoint = (os.getenv("VLLM_AZURE_ENDPOINT") or os.getenv("VLLM_ENDPOINT") or "").strip()
+    vllm_model = (os.getenv("VLLM_MODEL_NAME") or os.getenv("VLLM_AZURE_MODEL") or "qwen3.5-9b").strip()
+    if vllm_endpoint or not models_out:
+        models_out.append({
+            "config_id": "env:open_weight",
+            "name": f"Open-Weight ({vllm_model.split('/')[-1]})",
+            "provider_type": "vllm_azure",
+            "base_url": vllm_endpoint or "http://localhost:8000/v1",
+            "model_name": vllm_model,
+            "tier": "open_weight",
+            "is_sovereign": True,
+            "source": "env",
+        })
+
+    if _clean_real_key(os.getenv("OPENAI_API_KEY")):
+        openai_model = (os.getenv("OPENAI_MODEL") or "gpt-4o").strip()
+        models_out.append({
+            "config_id": "env:frontier_openai",
+            "name": f"Frontier OpenAI ({openai_model})",
+            "provider_type": "openai",
+            "base_url": "https://api.openai.com/v1",
+            "model_name": openai_model,
+            "tier": "frontier",
+            "is_sovereign": False,
+            "source": "env",
+        })
+
+    if _clean_real_key(os.getenv("ANTHROPIC_API_KEY")):
+        anthropic_model = (os.getenv("ANTHROPIC_MODEL") or DEFAULT_MODEL).strip()
+        models_out.append({
+            "config_id": "env:frontier_claude",
+            "name": f"Frontier Claude ({anthropic_model})",
+            "provider_type": "anthropic_claude",
+            "base_url": "https://api.anthropic.com",
+            "model_name": anthropic_model,
+            "tier": "frontier",
+            "is_sovereign": False,
+            "source": "env",
+        })
+
+    return models_out
+
+
+def resolve_ai_provider_with_meta(
+    tenant_id: str | None = None,
+    config_id: str | None = None,
+) -> tuple[AIProvider, dict[str, Any]]:
+    """Resolve an AIProvider instance along with safe metadata (tier, model_name, is_sovereign)."""
+    cid = (config_id or "").strip() or None
+
+    if cid:
+        if cid == "env:open_weight":
+            from .vllm_provider import VLLMAzureProvider
+            provider = VLLMAzureProvider()
+            return provider, {
+                "config_id": cid,
+                "name": f"Open-Weight ({provider.model.split('/')[-1]})",
+                "provider_type": "vllm_azure",
+                "model_name": provider.model,
+                "tier": "open_weight",
+                "is_sovereign": True,
+            }
+        if cid == "env:frontier_openai":
+            from .openai_provider import OpenAIProvider
+            provider = OpenAIProvider()
+            return provider, {
+                "config_id": cid,
+                "name": f"Frontier OpenAI ({provider._model})",
+                "provider_type": "openai",
+                "model_name": provider._model,
+                "tier": "frontier",
+                "is_sovereign": False,
+            }
+        if cid == "env:frontier_claude":
+            provider = ClaudeProvider()
+            return provider, {
+                "config_id": cid,
+                "name": f"Frontier Claude ({provider._model})",
+                "provider_type": "anthropic_claude",
+                "model_name": provider._model,
+                "tier": "frontier",
+                "is_sovereign": False,
+            }
+
+        if not tenant_id:
+            raise ValueError("Tenant context is required to select a configured model.")
+        from api.models import TenantLLMConfig
+
+        config = TenantLLMConfig.objects.filter(tenant_id=tenant_id, id=cid, is_active=True).first()
+        if not config:
+            raise ValueError("Requested model configuration was not found or is inactive.")
+        return _build_provider_from_config(config)
+
     # 1. Check if tenant has a custom active LLM configuration in database
     if tenant_id:
         try:
             from api.models import TenantLLMConfig
             config = TenantLLMConfig.objects.filter(tenant_id=tenant_id, is_active=True).first()
             if config:
-                if config.provider_type in ("openai", "gpt-4o", "gpt4"):
-                    from .openai_provider import OpenAIProvider
-                    return OpenAIProvider(
-                        api_key=config.api_key,
-                        base_url=config.base_url,
-                        model_name=config.model_name,
-                    )
-                elif config.provider_type in ("vllm_azure", "ollama", "azure_openai"):
-                    from .vllm_provider import VLLMAzureProvider
-                    return VLLMAzureProvider(
-                        base_url=config.base_url,
-                        api_key=config.api_key,
-                        model_name=config.model_name,
-                    )
-                elif config.provider_type in ("anthropic_claude", "claude"):
-                    return ClaudeProvider()
+                return _build_provider_from_config(config)
         except Exception:
             pass
 
@@ -377,27 +548,81 @@ def get_ai_provider(tenant_id: str | None = None) -> AIProvider:
     provider_name = os.getenv("AI_PROVIDER", "").lower()
     if provider_name in ("openai", "gpt", "gpt4", "chatgpt"):
         from .openai_provider import OpenAIProvider
-        return OpenAIProvider()
+        provider = OpenAIProvider()
+        return provider, {
+            "config_id": "env:frontier_openai",
+            "name": f"Frontier OpenAI ({provider._model})",
+            "provider_type": "openai",
+            "model_name": provider._model,
+            "tier": "frontier",
+            "is_sovereign": False,
+        }
     elif provider_name in ("anthropic", "claude"):
-        return ClaudeProvider()
+        provider = ClaudeProvider()
+        return provider, {
+            "config_id": "env:frontier_claude",
+            "name": f"Frontier Claude ({provider._model})",
+            "provider_type": "anthropic_claude",
+            "model_name": provider._model,
+            "tier": "frontier",
+            "is_sovereign": False,
+        }
     elif provider_name in ("vllm", "vllm_azure", "azure", "qwen"):
         from .vllm_provider import VLLMAzureProvider
-        return VLLMAzureProvider()
+        provider = VLLMAzureProvider()
+        return provider, {
+            "config_id": "env:open_weight",
+            "name": f"Open-Weight ({provider.model.split('/')[-1]})",
+            "provider_type": "vllm_azure",
+            "model_name": provider.model,
+            "tier": "open_weight",
+            "is_sovereign": True,
+        }
 
     # 3. Auto-detect based on presence of API keys in environment
-    if os.getenv("OPENAI_API_KEY") and os.getenv("OPENAI_API_KEY") != "your_openai_api_key_here":
+    if _clean_real_key(os.getenv("OPENAI_API_KEY")):
         try:
             from .openai_provider import OpenAIProvider
-            return OpenAIProvider()
+            provider = OpenAIProvider()
+            return provider, {
+                "config_id": "env:frontier_openai",
+                "name": f"Frontier OpenAI ({provider._model})",
+                "provider_type": "openai",
+                "model_name": provider._model,
+                "tier": "frontier",
+                "is_sovereign": False,
+            }
         except Exception:
             pass
 
-    if os.getenv("ANTHROPIC_API_KEY") and os.getenv("ANTHROPIC_API_KEY") != "your_claude_api_key_here":
+    if _clean_real_key(os.getenv("ANTHROPIC_API_KEY")):
         try:
-            return ClaudeProvider()
+            provider = ClaudeProvider()
+            return provider, {
+                "config_id": "env:frontier_claude",
+                "name": f"Frontier Claude ({provider._model})",
+                "provider_type": "anthropic_claude",
+                "model_name": provider._model,
+                "tier": "frontier",
+                "is_sovereign": False,
+            }
         except Exception:
             pass
 
     # Default to vLLM Provider with intelligent contextual fallback
     from .vllm_provider import VLLMAzureProvider
-    return VLLMAzureProvider()
+    provider = VLLMAzureProvider()
+    return provider, {
+        "config_id": "env:open_weight",
+        "name": f"Open-Weight ({provider.model.split('/')[-1]})",
+        "provider_type": "vllm_azure",
+        "model_name": provider.model,
+        "tier": "open_weight",
+        "is_sovereign": True,
+    }
+
+
+def get_ai_provider(tenant_id: str | None = None, config_id: str | None = None) -> AIProvider:
+    """Return the configured AI provider instance (OpenAI, Claude, or vLLM)."""
+    provider, _ = resolve_ai_provider_with_meta(tenant_id=tenant_id, config_id=config_id)
+    return provider

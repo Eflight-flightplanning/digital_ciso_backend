@@ -26,11 +26,19 @@ import {
   FileText,
   X,
   Search,
+  Lock,
+  Globe,
+  Columns2,
+  ThumbsUp,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Chip } from "@/components/ui-kit/primitives";
 import {
   useAIAdvisorQuery,
+  useAIAdvisorModels,
+  useAIAdvisorCompare,
+  type AdvisorCompareSlotResult,
+  type AdvisorModelInfo,
   useProviders,
   useCurrentUser,
   useJiraConfig,
@@ -58,6 +66,9 @@ interface ChatMessage {
   spectra?: string;
   aegis?: string;
   confidence?: number;
+  modelInfo?: AdvisorModelInfo;
+  compareResults?: AdvisorCompareSlotResult[];
+  vote?: "a" | "b" | "tie";
   findings?: Array<{
     id: string;
     name: string;
@@ -273,205 +284,205 @@ function FindingActionCard({
     finding.severity === "critical"
       ? "bg-rose-500/10 text-rose-400 border-rose-500/30"
       : finding.severity === "high"
-      ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
-      : "bg-blue-500/10 text-blue-400 border-blue-500/30";
+        ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
+        : "bg-blue-500/10 text-blue-400 border-blue-500/30";
 
   return (
     <>
-    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-surface/95 p-3 shadow-sm hover:border-primary/40 transition-all">
-      <div className="flex items-start gap-2.5 min-w-0">
-        <span className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase tracking-wider border shrink-0 mt-0.5 ${sevColor}`}>
-          {finding.severity}
-        </span>
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="font-mono text-xs font-bold text-primary truncate">{finding.id}</span>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-border/80 bg-surface/95 p-3 shadow-sm hover:border-primary/40 transition-all">
+        <div className="flex items-start gap-2.5 min-w-0">
+          <span className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase tracking-wider border shrink-0 mt-0.5 ${sevColor}`}>
+            {finding.severity}
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-xs font-bold text-primary truncate">{finding.id}</span>
+            </div>
+            <p className="text-xs text-foreground/90 font-medium truncate max-w-[280px] sm:max-w-[340px]">
+              {finding.name}
+            </p>
           </div>
-          <p className="text-xs text-foreground/90 font-medium truncate max-w-[280px] sm:max-w-[340px]">
-            {finding.name}
-          </p>
         </div>
-      </div>
 
-      <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto">
-        {createdTicket ? (
-          <a
-            href={createdTicket.url || "#"}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[11px] font-semibold hover:bg-emerald-500/25 transition-colors"
-            title="View Jira Ticket"
-          >
-            <CheckCircle2 className="h-3 w-3" />
-            <span>{createdTicket.key}</span>
-            <ExternalLink className="h-2.5 w-2.5" />
-          </a>
-        ) : (
-          <div className="flex flex-col items-end gap-1">
-            <button
-              onClick={openModal}
-              disabled={createJiraMutation.isPending}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-2 hover:bg-surface-3 text-foreground text-[11px] font-semibold border border-border hover:border-primary/40 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
-              title="Create Jira Remediation Ticket"
+        <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-auto">
+          {createdTicket ? (
+            <a
+              href={createdTicket.url || "#"}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[11px] font-semibold hover:bg-emerald-500/25 transition-colors"
+              title="View Jira Ticket"
             >
-              {createJiraMutation.isPending ? (
-                <RefreshCw className="h-3 w-3 animate-spin text-primary" />
-              ) : (
-                <Ticket className="h-3 w-3 text-primary" />
+              <CheckCircle2 className="h-3 w-3" />
+              <span>{createdTicket.key}</span>
+              <ExternalLink className="h-2.5 w-2.5" />
+            </a>
+          ) : (
+            <div className="flex flex-col items-end gap-1">
+              <button
+                onClick={openModal}
+                disabled={createJiraMutation.isPending}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-2 hover:bg-surface-3 text-foreground text-[11px] font-semibold border border-border hover:border-primary/40 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+                title="Create Jira Remediation Ticket"
+              >
+                {createJiraMutation.isPending ? (
+                  <RefreshCw className="h-3 w-3 animate-spin text-primary" />
+                ) : (
+                  <Ticket className="h-3 w-3 text-primary" />
+                )}
+                <span>Jira Ticket</span>
+              </button>
+              {jiraError && (
+                <span className="text-[10px] text-rose-400 max-w-[220px] text-right">{jiraError}</span>
               )}
-              <span>Jira Ticket</span>
-            </button>
-            {jiraError && (
-              <span className="text-[10px] text-rose-400 max-w-[220px] text-right">{jiraError}</span>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-
-    {showModal && (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-        <div className="w-full max-w-md rounded-2xl border border-border bg-surface p-5 shadow-2xl space-y-3.5 animate-in fade-in zoom-in-95 duration-150">
-          <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
-            <div className="flex items-center gap-2">
-              <Ticket className="h-4 w-4 text-primary" />
-              <h3 className="font-display text-sm font-bold text-foreground">Create Jira Ticket</h3>
             </div>
-            <button
-              onClick={() => setShowModal(false)}
-              className="rounded-lg p-1 text-muted-foreground hover:text-foreground cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <p className="text-[11px] text-muted-foreground truncate" title={finding.name}>
-            {finding.name}
-          </p>
-
-          <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div>
-              <label className="block font-bold text-foreground mb-1">Project</label>
-              <select
-                value={selectedProject}
-                onChange={(e) => {
-                  setSelectedProject(e.target.value);
-                  setSelectedAssignee(null);
-                }}
-                className="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
-              >
-                {projectsData?.items && projectsData.items.length > 0 ? (
-                  projectsData.items.map((p) => (
-                    <option key={p.key} value={p.key}>
-                      {p.name} ({p.key})
-                    </option>
-                  ))
-                ) : (
-                  <option value="SEC">Security (SEC)</option>
-                )}
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-bold text-foreground mb-1">Issue Type</label>
-              <select
-                value={selectedIssueType}
-                onChange={(e) => setSelectedIssueType(e.target.value)}
-                className="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
-              >
-                {issueTypesData?.items && issueTypesData.items.length > 0 ? (
-                  issueTypesData.items.map((it) => (
-                    <option key={it.id} value={it.name}>
-                      {it.name}
-                    </option>
-                  ))
-                ) : (
-                  <option value="Task">Task</option>
-                )}
-              </select>
-            </div>
-          </div>
-
-          <div className="relative text-xs">
-            <label className="block font-bold text-foreground mb-1">
-              Assignee <span className="text-muted-foreground font-normal">(optional)</span>
-            </label>
-            <div
-              onClick={() => setAssigneeDropdownOpen(!assigneeDropdownOpen)}
-              className="flex items-center justify-between w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-foreground cursor-pointer"
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <User className="h-3 w-3 text-primary shrink-0" />
-                <span className="truncate">{selectedAssignee ? selectedAssignee.displayName : "Unassigned"}</span>
-              </div>
-              <ChevronRight className={`h-3 w-3 text-muted-foreground transition-transform shrink-0 ${assigneeDropdownOpen ? "rotate-90" : ""}`} />
-            </div>
-
-            {assigneeDropdownOpen && (
-              <div className="absolute left-0 right-0 top-full mt-1 z-10 rounded-lg border border-border bg-surface p-2 shadow-xl space-y-1.5">
-                <div className="relative">
-                  <Search className="absolute left-2 top-1.5 h-3 w-3 text-muted-foreground" />
-                  <input
-                    type="text"
-                    value={assigneeQuery}
-                    onChange={(e) => setAssigneeQuery(e.target.value)}
-                    placeholder="Search Jira users..."
-                    className="w-full rounded-md border border-border bg-surface-2 pl-7 pr-2 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
-                  />
-                </div>
-                <div className="max-h-32 overflow-y-auto space-y-0.5">
-                  <div
-                    onClick={() => {
-                      setSelectedAssignee(null);
-                      setAssigneeDropdownOpen(false);
-                    }}
-                    className="p-1.5 rounded-md hover:bg-surface-2 cursor-pointer text-[11px] text-muted-foreground"
-                  >
-                    Unassigned
-                  </div>
-                  {assigneesLoading ? (
-                    <div className="p-1.5 text-center text-muted-foreground text-[11px]">Loading...</div>
-                  ) : (
-                    assigneesData?.items?.map((u) => (
-                      <div
-                        key={u.account_id}
-                        onClick={() => {
-                          setSelectedAssignee({ accountId: u.account_id, displayName: u.display_name, emailAddress: u.email_address });
-                          setAssigneeDropdownOpen(false);
-                        }}
-                        className="flex items-center justify-between p-1.5 rounded-md hover:bg-surface-2 cursor-pointer text-[11px]"
-                      >
-                        <span className="text-foreground font-medium truncate">{u.display_name}</span>
-                        {selectedAssignee?.accountId === u.account_id && <Check className="h-3 w-3 text-primary shrink-0" />}
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {jiraError && <p className="text-[11px] text-rose-400">{jiraError}</p>}
-
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/60">
-            <button
-              onClick={() => setShowModal(false)}
-              className="rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-surface-3 transition-colors cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={handleCreateJira}
-              disabled={createJiraMutation.isPending}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-xs font-bold text-primary-foreground hover:bg-primary/90 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
-            >
-              {createJiraMutation.isPending ? <RefreshCw className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
-              <span>{createJiraMutation.isPending ? "Creating..." : "Create Ticket"}</span>
-            </button>
-          </div>
+          )}
         </div>
       </div>
-    )}
+
+      {showModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-surface p-5 shadow-2xl space-y-3.5 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-border/60 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Ticket className="h-4 w-4 text-primary" />
+                <h3 className="font-display text-sm font-bold text-foreground">Create Jira Ticket</h3>
+              </div>
+              <button
+                onClick={() => setShowModal(false)}
+                className="rounded-lg p-1 text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-[11px] text-muted-foreground truncate" title={finding.name}>
+              {finding.name}
+            </p>
+
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div>
+                <label className="block font-bold text-foreground mb-1">Project</label>
+                <select
+                  value={selectedProject}
+                  onChange={(e) => {
+                    setSelectedProject(e.target.value);
+                    setSelectedAssignee(null);
+                  }}
+                  className="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
+                >
+                  {projectsData?.items && projectsData.items.length > 0 ? (
+                    projectsData.items.map((p) => (
+                      <option key={p.key} value={p.key}>
+                        {p.name} ({p.key})
+                      </option>
+                    ))
+                  ) : (
+                    <option value="SEC">Security (SEC)</option>
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-foreground mb-1">Issue Type</label>
+                <select
+                  value={selectedIssueType}
+                  onChange={(e) => setSelectedIssueType(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-foreground focus:border-primary focus:outline-none"
+                >
+                  {issueTypesData?.items && issueTypesData.items.length > 0 ? (
+                    issueTypesData.items.map((it) => (
+                      <option key={it.id} value={it.name}>
+                        {it.name}
+                      </option>
+                    ))
+                  ) : (
+                    <option value="Task">Task</option>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            <div className="relative text-xs">
+              <label className="block font-bold text-foreground mb-1">
+                Assignee <span className="text-muted-foreground font-normal">(optional)</span>
+              </label>
+              <div
+                onClick={() => setAssigneeDropdownOpen(!assigneeDropdownOpen)}
+                className="flex items-center justify-between w-full rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-foreground cursor-pointer"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <User className="h-3 w-3 text-primary shrink-0" />
+                  <span className="truncate">{selectedAssignee ? selectedAssignee.displayName : "Unassigned"}</span>
+                </div>
+                <ChevronRight className={`h-3 w-3 text-muted-foreground transition-transform shrink-0 ${assigneeDropdownOpen ? "rotate-90" : ""}`} />
+              </div>
+
+              {assigneeDropdownOpen && (
+                <div className="absolute left-0 right-0 top-full mt-1 z-10 rounded-lg border border-border bg-surface p-2 shadow-xl space-y-1.5">
+                  <div className="relative">
+                    <Search className="absolute left-2 top-1.5 h-3 w-3 text-muted-foreground" />
+                    <input
+                      type="text"
+                      value={assigneeQuery}
+                      onChange={(e) => setAssigneeQuery(e.target.value)}
+                      placeholder="Search Jira users..."
+                      className="w-full rounded-md border border-border bg-surface-2 pl-7 pr-2 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                    />
+                  </div>
+                  <div className="max-h-32 overflow-y-auto space-y-0.5">
+                    <div
+                      onClick={() => {
+                        setSelectedAssignee(null);
+                        setAssigneeDropdownOpen(false);
+                      }}
+                      className="p-1.5 rounded-md hover:bg-surface-2 cursor-pointer text-[11px] text-muted-foreground"
+                    >
+                      Unassigned
+                    </div>
+                    {assigneesLoading ? (
+                      <div className="p-1.5 text-center text-muted-foreground text-[11px]">Loading...</div>
+                    ) : (
+                      assigneesData?.items?.map((u) => (
+                        <div
+                          key={u.account_id}
+                          onClick={() => {
+                            setSelectedAssignee({ accountId: u.account_id, displayName: u.display_name, emailAddress: u.email_address });
+                            setAssigneeDropdownOpen(false);
+                          }}
+                          className="flex items-center justify-between p-1.5 rounded-md hover:bg-surface-2 cursor-pointer text-[11px]"
+                        >
+                          <span className="text-foreground font-medium truncate">{u.display_name}</span>
+                          {selectedAssignee?.accountId === u.account_id && <Check className="h-3 w-3 text-primary shrink-0" />}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {jiraError && <p className="text-[11px] text-rose-400">{jiraError}</p>}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/60">
+              <button
+                onClick={() => setShowModal(false)}
+                className="rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-surface-3 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleCreateJira}
+                disabled={createJiraMutation.isPending}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-1.5 text-xs font-bold text-primary-foreground hover:bg-primary/90 transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+              >
+                {createJiraMutation.isPending ? <RefreshCw className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                <span>{createJiraMutation.isPending ? "Creating..." : "Create Ticket"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -508,16 +519,16 @@ function AIAdvisorPage() {
         provStr === "ORACLECLOUD"
           ? "OCI"
           : provStr === "ORACLE_SAAS"
-          ? "Oracle SaaS"
-          : provStr === "KUBERNETES"
-          ? "K8s"
-          : provStr === "AZURE"
-          ? "Azure"
-          : provStr === "AWS"
-          ? "AWS"
-          : provStr === "GCP"
-          ? "GCP"
-          : provStr;
+            ? "Oracle SaaS"
+            : provStr === "KUBERNETES"
+              ? "K8s"
+              : provStr === "AZURE"
+                ? "Azure"
+                : provStr === "AWS"
+                  ? "AWS"
+                  : provStr === "GCP"
+                    ? "GCP"
+                    : provStr;
       return {
         id: String(p.id),
         label,
@@ -539,6 +550,63 @@ function AIAdvisorPage() {
   );
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const advisorMutation = useAIAdvisorQuery();
+  const compareMutation = useAIAdvisorCompare();
+  const { data: advisorModels = [] } = useAIAdvisorModels();
+
+  const [compareMode, setCompareMode] = useState(false);
+  const [selectedConfigId, setSelectedConfigId] = useState<string>("");
+  const [compareAId, setCompareAId] = useState<string>("");
+  const [compareBId, setCompareBId] = useState<string>("");
+  const [voteTally, setVoteTally] = useState<{ frontier: number; open_weight: number; tie: number }>(() => {
+    if (typeof window === "undefined") return { frontier: 0, open_weight: 0, tie: 0 };
+    try {
+      const raw = localStorage.getItem("dciso-spectra-arena-votes");
+      return raw ? JSON.parse(raw) : { frontier: 0, open_weight: 0, tie: 0 };
+    } catch {
+      return { frontier: 0, open_weight: 0, tie: 0 };
+    }
+  });
+
+  useEffect(() => {
+    if (!advisorModels.length) return;
+    if (!selectedConfigId || !advisorModels.some((m) => m.config_id === selectedConfigId)) {
+      setSelectedConfigId(advisorModels[0].config_id);
+    }
+    const frontier = advisorModels.find((m) => m.tier === "frontier")?.config_id;
+    const openW = advisorModels.find((m) => m.tier === "open_weight")?.config_id;
+    if (!compareAId || !advisorModels.some((m) => m.config_id === compareAId)) {
+      setCompareAId(frontier || advisorModels[0].config_id);
+    }
+    if (!compareBId || !advisorModels.some((m) => m.config_id === compareBId)) {
+      setCompareBId(openW || advisorModels[1]?.config_id || advisorModels[0].config_id);
+    }
+  }, [advisorModels, selectedConfigId, compareAId, compareBId]);
+
+  const activeSingleModel = useMemo(
+    () => advisorModels.find((m) => m.config_id === selectedConfigId) ?? advisorModels[0],
+    [advisorModels, selectedConfigId],
+  );
+
+  const handleVote = (msgId: string, choice: "a" | "b" | "tie", results: AdvisorCompareSlotResult[]) => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, vote: choice } : m)),
+    );
+    const chosenTier =
+      choice === "tie"
+        ? "tie"
+        : results.find((r) => r.slot === choice)?.model_info?.tier === "frontier"
+          ? "frontier"
+          : "open_weight";
+    setVoteTally((prev) => {
+      const next = { ...prev, [chosenTier]: prev[chosenTier] + 1 };
+      try {
+        localStorage.setItem("dciso-spectra-arena-votes", JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
 
   const suggestedQueries = useMemo(() => {
     const hasAzure = connectedProviders.some((p) => p.providerUpper === "AZURE") || connectedProviders.length === 0;
@@ -644,29 +712,62 @@ function AIAdvisorPage() {
       }));
 
     try {
-      const res = (await advisorMutation.mutateAsync({
-        question: q,
-        provider: providerFilter !== "All" ? providerFilter.toLowerCase() : undefined,
-        history: chatHistory,
-      })) as Record<string, unknown>;
+      if (compareMode) {
+        const res = await compareMutation.mutateAsync({
+          question: q,
+          provider: providerFilter !== "All" ? providerFilter.toLowerCase() : undefined,
+          history: chatHistory,
+          config_a_id: compareAId || undefined,
+          config_b_id: compareBId || undefined,
+        });
+        const results = res?.results ?? [];
+        const combinedRefs = results.flatMap((r) => r.finding_references ?? []);
+        const uniqueRefs = Array.from(
+          new Map(combinedRefs.map((r) => [r.id || r.name, r])).values(),
+        );
+        const assistantMsg: ChatMessage = {
+          id: `msg-${Date.now() + 1}`,
+          sender: "assistant",
+          content: results.map((r) => `**${r.model_info.name}**:\n${r.answer}`).join("\n\n---\n\n"),
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          compareResults: results,
+          findings: uniqueRefs.slice(0, 6).map((r) => ({
+            id: r.id,
+            name: r.name,
+            severity: (r.severity as "critical" | "high" | "medium") ?? "medium",
+            provider:
+              (r.provider as string) ||
+              (providerFilter !== "All" ? providerFilter.toLowerCase() : undefined),
+          })),
+        };
+        setMessages((prev) => [...prev, assistantMsg]);
+      } else {
+        const res = (await advisorMutation.mutateAsync({
+          question: q,
+          provider: providerFilter !== "All" ? providerFilter.toLowerCase() : undefined,
+          history: chatHistory,
+          config_id: selectedConfigId || undefined,
+        })) as Record<string, unknown>;
 
-      const refs = (res.finding_references as Array<Record<string, string>> | undefined) ?? [];
-      const assistantMsg: ChatMessage = {
-        id: `msg-${Date.now() + 1}`,
-        sender: "assistant",
-        content: (res.answer as string) ?? "Analysis complete.",
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        confidence: (res.confidence as number) ?? 0.94,
-        findings: refs.map((r) => ({
-          id: r.id,
-          name: r.name,
-          severity: (r.severity as "critical" | "high" | "medium") ?? "medium",
-          provider:
-            (r.provider as string) ||
-            (providerFilter !== "All" ? providerFilter.toLowerCase() : undefined),
-        })),
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
+        const refs = (res.finding_references as Array<Record<string, string>> | undefined) ?? [];
+        const assistantMsg: ChatMessage = {
+          id: `msg-${Date.now() + 1}`,
+          sender: "assistant",
+          content: (res.answer as string) ?? "Analysis complete.",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          confidence: (res.confidence as number) ?? 0.94,
+          modelInfo: res.model_info as AdvisorModelInfo | undefined,
+          findings: refs.map((r) => ({
+            id: r.id,
+            name: r.name,
+            severity: (r.severity as "critical" | "high" | "medium") ?? "medium",
+            provider:
+              (r.provider as string) ||
+              (providerFilter !== "All" ? providerFilter.toLowerCase() : undefined),
+          })),
+        };
+        setMessages((prev) => [...prev, assistantMsg]);
+      }
     } catch {
       const errMsg: ChatMessage = {
         id: `msg-${Date.now() + 1}`,
@@ -785,11 +886,10 @@ ${reportContent}
                 <button
                   key={p}
                   onClick={() => setProviderFilter(p)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer border ${
-                    providerFilter === p
-                      ? "bg-primary text-primary-foreground border-primary shadow-sm"
-                      : "bg-surface-2/80 border-border/70 text-muted-foreground hover:text-foreground hover:bg-surface-2"
-                  }`}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer border ${providerFilter === p
+                    ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                    : "bg-surface-2/80 border-border/70 text-muted-foreground hover:text-foreground hover:bg-surface-2"
+                    }`}
                 >
                   {p}
                 </button>
@@ -798,6 +898,125 @@ ${reportContent}
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
                 Live Telemetry
               </span>
+            </div>
+          </div>
+
+          {/* Model Selector & Frontier vs Open-Weight Arena Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/50 px-5 py-2 bg-surface/60 shrink-0 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-border/80 bg-surface-2/70 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCompareMode(false)}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer ${!compareMode
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                    }`}
+                >
+                  <Cpu className="h-3 w-3" />
+                  <span>Single Model</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompareMode(true)}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer ${compareMode
+                    ? "bg-primary text-primary-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                    }`}
+                >
+                  <Columns2 className="h-3 w-3" />
+                  <span>Compare: Frontier vs Open-Weight</span>
+                </button>
+              </div>
+
+              {!compareMode ? (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <select
+                    aria-label="Select AI Model"
+                    value={selectedConfigId}
+                    onChange={(e) => setSelectedConfigId(e.target.value)}
+                    className="h-7.5 rounded-lg border border-border/80 bg-surface-2 px-2.5 text-[11px] font-medium text-foreground outline-none focus:border-primary cursor-pointer"
+                  >
+                    {advisorModels.length === 0 ? (
+                      <option value="">Default Configured Model</option>
+                    ) : (
+                      advisorModels.map((m) => (
+                        <option key={m.config_id} value={m.config_id}>
+                          [{m.tier === "frontier" ? "Frontier" : "Open-Weight"}] {m.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  {activeSingleModel && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold border ${activeSingleModel.is_sovereign
+                        ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                        : "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"
+                        }`}
+                    >
+                      {activeSingleModel.is_sovereign ? (
+                        <>
+                          <Lock className="h-2.5 w-2.5" /> Self-Hosted · Zero Egress
+                        </>
+                      ) : (
+                        <>
+                          <Globe className="h-2.5 w-2.5" /> Frontier External API
+                        </>
+                      )}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[10px] font-bold text-cyan-400 uppercase">A:</span>
+                  <select
+                    aria-label="Model A"
+                    value={compareAId}
+                    onChange={(e) => setCompareAId(e.target.value)}
+                    className="h-7.5 rounded-lg border border-border/80 bg-surface-2 px-2 text-[11px] font-medium text-foreground outline-none focus:border-primary cursor-pointer max-w-[200px]"
+                  >
+                    {advisorModels.map((m) => (
+                      <option key={m.config_id} value={m.config_id}>
+                        [{m.tier === "frontier" ? "Frontier" : "Open-Weight"}] {m.name}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[10px] font-bold text-muted-foreground px-0.5">vs</span>
+                  <span className="text-[10px] font-bold text-emerald-400 uppercase">B:</span>
+                  <select
+                    aria-label="Model B"
+                    value={compareBId}
+                    onChange={(e) => setCompareBId(e.target.value)}
+                    className="h-7.5 rounded-lg border border-border/80 bg-surface-2 px-2 text-[11px] font-medium text-foreground outline-none focus:border-primary cursor-pointer max-w-[200px]"
+                  >
+                    {advisorModels.map((m) => (
+                      <option key={m.config_id} value={m.config_id}>
+                        [{m.tier === "frontier" ? "Frontier" : "Open-Weight"}] {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {voteTally.frontier + voteTally.open_weight + voteTally.tie > 0 && (
+                <span className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-surface-2/60 px-2.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                  <span>Votes:</span>
+                  <span className="text-cyan-400">Frontier {voteTally.frontier}</span>
+                  <span>·</span>
+                  <span className="text-emerald-400">Open-Weight {voteTally.open_weight}</span>
+                  <span>·</span>
+                  <span>Tie {voteTally.tie}</span>
+                </span>
+              )}
+              <Link
+                to="/ai/settings"
+                className="inline-flex items-center gap-1 rounded-lg border border-border/70 bg-surface-2/60 hover:bg-surface-2 px-2.5 py-1 text-[11px] font-semibold text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <span>Configure Models</span>
+                <ArrowUpRight className="h-3 w-3" />
+              </Link>
             </div>
           </div>
 
@@ -841,13 +1060,82 @@ ${reportContent}
                   )}
 
                   <div
-                    className={`max-w-[85%] rounded-2xl p-3.5 sm:p-4 text-sm leading-relaxed shadow-sm ${
-                      m.sender === "user"
-                        ? "bg-primary text-primary-foreground font-medium rounded-br-none"
-                        : "border border-border/80 bg-surface-2/60 text-foreground rounded-bl-none"
-                    }`}
+                    className={`${m.compareResults ? "w-full max-w-[95%]" : "max-w-[85%]"} rounded-2xl p-3.5 sm:p-4 text-sm leading-relaxed shadow-sm ${m.sender === "user"
+                      ? "bg-primary text-primary-foreground font-medium rounded-br-none"
+                      : "border border-border/80 bg-surface-2/60 text-foreground rounded-bl-none"
+                      }`}
                   >
-                    {m.sender === "assistant" ? (
+                    {m.sender === "assistant" && m.compareResults && m.compareResults.length > 0 ? (
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                          {m.compareResults.map((res) => {
+                            const isFrontier = res.model_info.tier === "frontier";
+                            return (
+                              <div
+                                key={res.slot}
+                                className="flex flex-col justify-between rounded-xl border border-border/80 bg-surface/80 p-3.5 shadow-xs"
+                              >
+                                <div>
+                                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2 mb-2.5">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span
+                                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-bold uppercase ${res.slot === "a"
+                                          ? "bg-cyan-500/15 text-cyan-400 border border-cyan-500/30"
+                                          : "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                                          }`}
+                                      >
+                                        {res.slot}
+                                      </span>
+                                      <span className="font-display text-xs font-bold text-foreground truncate">
+                                        {res.model_info.name}
+                                      </span>
+                                    </div>
+                                    <span
+                                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold border ${isFrontier
+                                        ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"
+                                        : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                                        }`}
+                                    >
+                                      {isFrontier ? "Frontier" : "Open-Weight"}
+                                    </span>
+                                  </div>
+                                  <MarkdownMessage content={res.answer} />
+                                </div>
+                                <div className="mt-3 flex items-center justify-between border-t border-border/40 pt-2 font-mono text-[10px] text-muted-foreground">
+                                  <span>{res.model_info.model_name}</span>
+                                  <span>
+                                    {res.model_info.latency_ms} ms · {Math.round((res.confidence ?? 0) * 100)}%
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/60 bg-surface/60 px-3 py-2 text-xs">
+                          <span className="text-[11px] font-semibold text-muted-foreground flex items-center gap-1.5">
+                            <ThumbsUp className="h-3.5 w-3.5 text-primary" />
+                            <span>Which response is stronger for Digital CISO?</span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {(["a", "tie", "b"] as const).map((choice) => (
+                              <button
+                                key={choice}
+                                type="button"
+                                disabled={Boolean(m.vote)}
+                                onClick={() => handleVote(m.id, choice, m.compareResults!)}
+                                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border transition-all cursor-pointer disabled:cursor-default ${m.vote === choice
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "bg-surface-2/80 border-border/70 text-muted-foreground hover:text-foreground disabled:opacity-50"
+                                  }`}
+                              >
+                                {choice === "a" ? "Prefer A" : choice === "b" ? "Prefer B" : "Tie"}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ) : m.sender === "assistant" ? (
                       <MarkdownMessage content={m.content} />
                     ) : (
                       <p className="whitespace-pre-wrap leading-relaxed text-sm">{m.content}</p>
@@ -899,8 +1187,20 @@ ${reportContent}
                       </div>
                     )}
 
-                    <div className="mt-2.5 flex items-center justify-between text-[10px] text-muted-foreground border-t border-border/40 pt-1.5 opacity-75 font-mono">
-                      <span>{m.timestamp}</span>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted-foreground border-t border-border/40 pt-1.5 opacity-80 font-mono">
+                      <div className="flex items-center gap-2">
+                        <span>{m.timestamp}</span>
+                        {m.modelInfo && (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 border ${m.modelInfo.tier === "frontier"
+                              ? "bg-cyan-500/10 text-cyan-400 border-cyan-500/20"
+                              : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                              }`}
+                          >
+                            {m.modelInfo.name} · {m.modelInfo.latency_ms} ms
+                          </span>
+                        )}
+                      </div>
                       {m.confidence !== undefined && (
                         <span>Confidence: {Math.round(m.confidence * 100)}%</span>
                       )}
@@ -992,8 +1292,8 @@ ${reportContent}
               </form>
             </div>
           </div>
-          </div>
         </div>
-      </AppShell>
-    );
-  }
+      </div>
+    </AppShell>
+  );
+}
